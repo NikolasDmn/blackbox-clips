@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{now, Core, Event};
 use crate::copy::{verified_copy, CopyError};
+use crate::edit::{self, Segment};
+use crate::export;
 use crate::library::{free_path, safe_name};
 use crate::media::{self, MediaError};
 use crate::waveform;
@@ -25,6 +27,15 @@ pub enum JobKind {
     /// Peak data for the player's track lanes. Part of `BuildCache`; queued
     /// alone for clips whose cache was built before waveforms existed.
     Waveforms { clip_id: i64 },
+    /// Render one output file from a clip's segments and saved mix. The
+    /// segments are a snapshot from when the export was asked for.
+    Export {
+        clip_id: i64,
+        segments: Vec<Segment>,
+        settings: export::Settings,
+        /// "(n)" number among separate files.
+        part: Option<usize>,
+    },
 }
 
 impl JobKind {
@@ -33,6 +44,7 @@ impl JobKind {
             JobKind::Import { .. } => "import",
             JobKind::BuildCache { .. } => "build_cache",
             JobKind::Waveforms { .. } => "waveforms",
+            JobKind::Export { .. } => "export",
         }
     }
 }
@@ -112,6 +124,14 @@ pub fn list(core: &Core) -> Vec<JobView> {
                     })
                     .unwrap_or_else(|_| format!("clip {clip_id}")),
                 ),
+                Ok(JobKind::Export { clip_id, part, .. }) => {
+                    let name: String = c
+                        .query_row("select name from clip where id = ?1", [clip_id], |r| {
+                            r.get(0)
+                        })
+                        .unwrap_or_else(|_| format!("clip {clip_id}"));
+                    ("export".to_string(), export::output_stem(&name, part))
+                }
                 Err(_) => ("unknown".to_string(), String::new()),
             };
             Ok(JobView {
@@ -220,6 +240,27 @@ pub async fn worker(core: Arc<Core>) {
                     JobKind::Import { path, game } => import(&ctx, Path::new(path), game).await,
                     JobKind::BuildCache { clip_id } => build_cache(&ctx, *clip_id).await,
                     JobKind::Waveforms { clip_id } => build_waveforms(&ctx, *clip_id, |_| {}).await,
+                    JobKind::Export {
+                        clip_id,
+                        segments,
+                        settings,
+                        part,
+                    } => match run_export(&ctx, *clip_id, segments, settings, *part).await {
+                        Ok(note) => {
+                            finish(&core, id, Ok(()));
+                            if let Some(n) = note {
+                                let _ = core.db(|c| {
+                                    c.execute(
+                                        "update job set error = ?2 where id = ?1",
+                                        params![id, n],
+                                    )
+                                });
+                                core.emit(Event::Jobs);
+                            }
+                            continue;
+                        }
+                        Err(e) => Err(e),
+                    },
                 };
                 if let (JobKind::Import { .. }, Err(_)) = (&kind, &result) {
                     core.emit(Event::Inbox);
@@ -558,4 +599,220 @@ pub fn cache_files(dir: &Path, tracks: usize) -> Vec<PathBuf> {
     let mut v = vec![dir.join("thumb.jpg"), dir.join("proxy.mp4")];
     v.extend((0..tracks).map(|t| dir.join(format!("a{t}.m4a"))));
     v
+}
+
+/// Everything the export planner needs about a clip, from the database.
+pub fn export_info(core: &Core, clip_id: i64) -> rusqlite::Result<Option<export::ClipInfo>> {
+    core.db(|c| {
+        let row = c
+            .query_row(
+                "select c.name, g.name, c.file_path, c.duration_ms, c.height, c.fps, c.size_bytes
+                 from clip c join game g on g.id = c.game_id where c.id = ?1",
+                [clip_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, Option<f64>>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((name, game, file, dur, height, fps, size)) = row else {
+            return Ok(None);
+        };
+        let duration_ms = dur.unwrap_or(0);
+        let mut segments = edit::segments(c, clip_id)?;
+        if segments.is_empty() {
+            segments.push(Segment {
+                start_ms: 0,
+                end_ms: duration_ms,
+            });
+        }
+        let tracks = c
+            .prepare(
+                "select idx, label, gain, muted from audio_track where clip_id = ?1 order by idx",
+            )?
+            .query_map([clip_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, i64>(3)? != 0))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(Some(export::ClipInfo {
+            name,
+            game,
+            src: core.library.resolve(&file),
+            duration_ms,
+            height: height.map(|h| h as u32),
+            fps,
+            size_bytes: size,
+            segments,
+            tracks,
+        }))
+    })
+}
+
+/// Pick a free output name and create it empty, so two exports running at
+/// once never pick the same one.
+fn reserve(dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
+    loop {
+        let path = free_path(dir, stem, "mp4");
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn remove_passlogs(tmp: &Path, prefix: &Path) {
+    let Some(name) = prefix.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return;
+    };
+    if let Ok(entries) = std::fs::read_dir(tmp) {
+        for e in entries.flatten() {
+            if e.file_name().to_string_lossy().starts_with(&name) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Render one export. Returns a note for the jobs list when the file came
+/// out over its size limit even after one retry.
+async fn run_export(
+    ctx: &JobCtx,
+    clip_id: i64,
+    segments: &[Segment],
+    settings: &export::Settings,
+    part: Option<usize>,
+) -> Result<Option<String>, String> {
+    let core = &ctx.core;
+    let info = export_info(core, clip_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("the clip was removed")?;
+    let dir = core.library.exports_dir().join(safe_name(&info.game));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let tmp = core.library.tmp_dir();
+    std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let out = reserve(&dir, &safe_name(&export::output_stem(&info.name, part)))
+        .map_err(|e| e.to_string())?;
+    let stem = out
+        .file_stem()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    let partial = dir.join(format!("{stem}.part.mp4"));
+    let list = tmp.join(format!("concat-{}.txt", ctx.id));
+    let log = export::passlog(&tmp, ctx.id);
+
+    let result = render(ctx, &info, settings, segments, &partial, &list, &log).await;
+    let _ = std::fs::remove_file(&list);
+    remove_passlogs(&tmp, &log);
+    let note = match result {
+        Ok(note) => note,
+        Err(e) => {
+            let _ = std::fs::remove_file(&partial);
+            let _ = std::fs::remove_file(&out);
+            return Err(e);
+        }
+    };
+    std::fs::rename(&partial, &out).map_err(|e| e.to_string())?;
+    let settings_json = serde_json::to_string(settings).unwrap_or_default();
+    let mode = match settings.mode {
+        export::CutMode::Fast => "fast",
+        export::CutMode::Accurate => "accurate",
+    };
+    core.db(|c| {
+        c.execute(
+            "insert into export (clip_id, file_path, created_at, mode, settings_json)
+             values (?1, ?2, ?3, ?4, ?5)",
+            params![clip_id, out.to_string_lossy(), now(), mode, settings_json],
+        )
+    })
+    .map_err(|e| e.to_string())?;
+    core.emit(Event::Library);
+    Ok(note)
+}
+
+async fn render(
+    ctx: &JobCtx,
+    info: &export::ClipInfo,
+    settings: &export::Settings,
+    segments: &[Segment],
+    partial: &Path,
+    list: &Path,
+    log: &Path,
+) -> Result<Option<String>, String> {
+    let core = &ctx.core;
+    let mut plan = export::plan(
+        info,
+        settings,
+        segments.to_vec(),
+        partial.to_path_buf(),
+        None,
+    );
+    if plan.segments.len() > 1 && plan.video == export::Video::Copy {
+        std::fs::write(list, plan.concat_list()).map_err(|e| e.to_string())?;
+        plan.concat_list = Some(list.to_path_buf());
+    }
+    let kept = plan.kept_ms();
+    let limit = settings.size_limit_mb.map(|mb| mb * 1_000_000.0);
+    for attempt in 0..2 {
+        let two_pass = matches!(plan.video, export::Video::X264 { two_pass: true, .. });
+        let passes: Vec<export::Pass> = if two_pass {
+            vec![
+                export::Pass::First(log.to_path_buf()),
+                export::Pass::Second(log.to_path_buf()),
+            ]
+        } else {
+            vec![export::Pass::Only]
+        };
+        let n = passes.len() as f64;
+        // With a size limit, keep half the bar for a possible retry.
+        let (base, span) = match limit {
+            Some(_) => (attempt as f64 * 0.5, 0.5),
+            None => (0.0, 1.0),
+        };
+        for (i, pass) in passes.iter().enumerate() {
+            // `run_ffmpeg` deletes this path on failure, so it must never be
+            // the null device the first pass writes to.
+            media::run_ffmpeg(
+                &core.tools,
+                plan.args(pass),
+                partial,
+                Some(kept),
+                |f| ctx.progress(base + span * (i as f64 + f) / n),
+                || ctx.cancelled(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+        }
+        let Some(limit) = limit else {
+            return Ok(None);
+        };
+        let size = std::fs::metadata(partial).map_err(|e| e.to_string())?.len() as f64;
+        if size <= limit {
+            return Ok(None);
+        }
+        if attempt == 1 {
+            return Ok(Some(format!(
+                "{:.1} MB, over the {:.1} MB limit",
+                size / 1_000_000.0,
+                limit / 1_000_000.0
+            )));
+        }
+        // Over the limit: once more at 5 percent less.
+        if let export::Video::X264 { kbps: Some(k), .. } = &mut plan.video {
+            *k = (*k as f64 * 0.95) as u32;
+        }
+    }
+    Ok(None)
 }
