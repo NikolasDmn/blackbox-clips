@@ -6,8 +6,13 @@
 //   stereo minute at 48 kHz).
 // - ElementBackend streams each track through an <audio> element and a
 //   MediaElementAudioSourceNode. Memory stays flat, seeks are slower.
+// - HybridBackend starts on media elements so playback begins at once, and
+//   moves each track to a decoded AudioBuffer when that is ready.
 
 import type { AudioBackend, TrackHandle } from './MultiTrackPlayer';
+import { HybridTrack } from './hybrid';
+
+const newContext = () => new AudioContext({ latencyHint: 'interactive' });
 
 class Chain {
   readonly gain: GainNode;
@@ -105,19 +110,21 @@ class BufferTrack implements TrackHandle {
   }
 }
 
+async function loadBufferTrack(ctx: AudioContext, url: string, signal: AbortSignal): Promise<TrackHandle> {
+  const res = await fetch(url, { signal });
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  const buffer = await ctx.decodeAudioData(await res.arrayBuffer());
+  return new BufferTrack(ctx, buffer, new Chain(ctx));
+}
+
 export class BufferBackend implements AudioBackend {
   readonly name = 'buffer';
-  readonly ctx = new AudioContext({ latencyHint: 'interactive' });
+  private readonly abort = new AbortController();
 
-  async load(urls: string[]): Promise<TrackHandle[]> {
-    const buffers = await Promise.all(
-      urls.map(async (url) => {
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-        return this.ctx.decodeAudioData(await res.arrayBuffer());
-      }),
-    );
-    return buffers.map((b) => new BufferTrack(this.ctx, b, new Chain(this.ctx)));
+  constructor(readonly ctx: AudioContext = newContext()) {}
+
+  load(urls: string[]): Promise<TrackHandle[]> {
+    return Promise.all(urls.map((url) => loadBufferTrack(this.ctx, url, this.abort.signal)));
   }
 
   resume(): Promise<void> {
@@ -129,6 +136,7 @@ export class BufferBackend implements AudioBackend {
   }
 
   dispose(): void {
+    this.abort.abort();
     void this.ctx.close();
   }
 }
@@ -141,6 +149,10 @@ class ElementTrack implements TrackHandle {
     private readonly node: MediaElementAudioSourceNode,
     private readonly chain: Chain,
   ) {}
+
+  get duration(): number {
+    return this.el.duration;
+  }
 
   start(offset: number, rate: number): void {
     this.active = true;
@@ -187,26 +199,26 @@ function whenPlayable(el: HTMLAudioElement): Promise<void> {
   });
 }
 
+async function loadElementTrack(ctx: AudioContext, url: string): Promise<ElementTrack> {
+  const el = new Audio();
+  // Without CORS the media element source outputs silence.
+  el.crossOrigin = 'anonymous';
+  el.preload = 'auto';
+  el.src = url;
+  await whenPlayable(el);
+  const chain = new Chain(ctx);
+  const node = ctx.createMediaElementSource(el);
+  node.connect(chain.gain);
+  return new ElementTrack(el, node, chain);
+}
+
 export class ElementBackend implements AudioBackend {
   readonly name = 'element';
-  readonly ctx = new AudioContext({ latencyHint: 'interactive' });
 
-  async load(urls: string[]): Promise<TrackHandle[]> {
-    const els = urls.map((url) => {
-      const el = new Audio();
-      // Without CORS the media element source outputs silence.
-      el.crossOrigin = 'anonymous';
-      el.preload = 'auto';
-      el.src = url;
-      return el;
-    });
-    await Promise.all(els.map(whenPlayable));
-    return els.map((el) => {
-      const chain = new Chain(this.ctx);
-      const node = this.ctx.createMediaElementSource(el);
-      node.connect(chain.gain);
-      return new ElementTrack(el, node, chain);
-    });
+  constructor(readonly ctx: AudioContext = newContext()) {}
+
+  load(urls: string[]): Promise<TrackHandle[]> {
+    return Promise.all(urls.map((url) => loadElementTrack(this.ctx, url)));
   }
 
   resume(): Promise<void> {
@@ -222,8 +234,60 @@ export class ElementBackend implements AudioBackend {
   }
 }
 
-export type BackendName = 'buffer' | 'element';
+/** Tracks longer than this stay on media elements to cap memory use. */
+const MAX_BUFFER_SECONDS = 20 * 60;
+const DECODE_DELAY_MS = 300;
+
+export class HybridBackend implements AudioBackend {
+  readonly name = 'hybrid';
+  private tracks: HybridTrack[] = [];
+  // Unfinished downloads hold browser connections (six per host), which
+  // would stall the next clip's media elements.
+  private readonly abort = new AbortController();
+
+  constructor(readonly ctx: AudioContext = newContext()) {}
+
+  async load(urls: string[]): Promise<TrackHandle[]> {
+    const first = await Promise.all(urls.map((url) => loadElementTrack(this.ctx, url)));
+    // Decode one track at a time, after playback has had a moment to start.
+    // Decoding competes with video decoding for CPU, and a decode cannot be
+    // cancelled once it runs, so queued ones are skipped after dispose.
+    const signal = this.abort.signal;
+    let queue: Promise<unknown> = new Promise((r) => setTimeout(r, DECODE_DELAY_MS));
+    this.tracks = first.map((el, i) => {
+      let upgrade: Promise<TrackHandle | null> = Promise.resolve(null);
+      if (el.duration <= MAX_BUFFER_SECONDS) {
+        upgrade = queue.then(() => (signal.aborted ? null : loadBufferTrack(this.ctx, urls[i], signal)));
+        queue = upgrade.catch(() => null);
+      }
+      return new HybridTrack(el, upgrade);
+    });
+    return this.tracks;
+  }
+
+  /** How many tracks have moved to decoded buffers. */
+  upgradedCount(): number {
+    return this.tracks.filter((t) => t.upgraded).length;
+  }
+
+  resume(): Promise<void> {
+    return this.ctx.resume();
+  }
+
+  outputLatency(): number {
+    return latencyOf(this.ctx);
+  }
+
+  dispose(): void {
+    this.abort.abort();
+    void this.ctx.close();
+  }
+}
+
+export type BackendName = 'hybrid' | 'buffer' | 'element';
 
 export function createBackend(name: BackendName): AudioBackend {
-  return name === 'buffer' ? new BufferBackend() : new ElementBackend();
+  if (name === 'buffer') return new BufferBackend();
+  if (name === 'element') return new ElementBackend();
+  return new HybridBackend();
 }

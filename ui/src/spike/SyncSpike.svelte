@@ -2,7 +2,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { listFixtures, mediaUrl, type Fixture } from '../lib/api';
   import { MultiTrackPlayer, type DriftStats } from '../lib/player/MultiTrackPlayer';
-  import { createBackend, type BackendName } from '../lib/player/backends';
+  import { HybridBackend, createBackend, type BackendName } from '../lib/player/backends';
   import { runStress, type StressStep } from './stress';
 
   const COLORS = ['#6aa8ff', '#e58bb8', '#d9b45f', '#a99bff', '#86d39a', '#f0a070', '#7fd6e0', '#d6d07f'];
@@ -10,7 +10,7 @@
 
   let fixtures = $state<Fixture[]>([]);
   let fixtureName = $state('');
-  let mode = $state<BackendName>('buffer');
+  let mode = $state<BackendName>('hybrid');
   let error = $state('');
   let loading = $state(false);
   let loadMs = $state<number | null>(null);
@@ -23,6 +23,8 @@
   let levels = $state<number[]>([]);
   let stats = $state<DriftStats | null>(null);
   let latencyMs = $state(0);
+  let hybrid: HybridBackend | null = null;
+  let buffersReady = $state(0);
   let avOffsetMs = $state(0);
 
   let paused = $state(true);
@@ -51,6 +53,7 @@
         levels = player.levels();
         stats = player.stats();
         latencyMs = player.outputLatency() * 1000;
+        buffersReady = hybrid?.upgradedCount() ?? 0;
       }
       if (video) {
         time = video.currentTime;
@@ -76,7 +79,9 @@
     try {
       video.src = mediaUrl(`${fixture.name}/proxy.mp4`);
       const urls = Array.from({ length: fixture.tracks }, (_, i) => mediaUrl(`${fixture.name}/a${i}.m4a`));
-      const p = new MultiTrackPlayer(video, createBackend(mode), { avOffsetMs });
+      const backend = createBackend(mode);
+      hybrid = backend instanceof HybridBackend ? backend : null;
+      const p = new MultiTrackPlayer(video, backend, { avOffsetMs });
       loadMs = await p.load(urls);
       player = p;
       loaded = { fixture, mode };
@@ -205,6 +210,7 @@
     <label>
       <span class="muted">audio</span>
       <select bind:value={mode} onchange={load} disabled={loading}>
+        <option value="hybrid">Hybrid</option>
         <option value="buffer">AudioBuffer</option>
         <option value="element">Media element</option>
       </select>
@@ -288,6 +294,9 @@
         <dl class="mono">
           <dt>clip</dt><dd>{loaded?.fixture.name ?? '–'}</dd>
           <dt>backend</dt><dd>{loaded?.mode ?? '–'}</dd>
+          {#if loaded?.mode === 'hybrid'}
+            <dt>buffers ready</dt><dd>{buffersReady} / {loaded.fixture.tracks}</dd>
+          {/if}
           <dt>audio load</dt><dd>{loadMs === null ? '–' : `${Math.round(loadMs)} ms`}</dd>
           <dt>output latency</dt><dd>{latencyMs.toFixed(1)} ms</dd>
           <dt>threshold</dt><dd>{player?.driftThresholdMs ?? 40} ms</dd>

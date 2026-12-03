@@ -10,8 +10,9 @@ Goal: prove that a muted proxy `<video>` plus one WebAudio `GainNode` per audio 
   - `6 tracks`: 60 s, 720p30, edge case.
   - `3 tracks 5 min 1080p60`: the quality-bar clip.
 
-The page has two audio backends:
+The page has three audio backends:
 
+- **Hybrid** (default) starts every track on a media element so playback begins at once, then decodes the tracks one by one in the background and crossfades each onto its AudioBuffer when ready.
 - **AudioBuffer** decodes each track fully, then plays it with sample-exact starts.
 - **Media element** streams each track through an `<audio>` element into WebAudio.
 
@@ -49,7 +50,7 @@ Then, from the unpacked folder:
 
 Follow the same steps as on Windows. Please say which one each report came from.
 
-## Results so far (headless Chromium on Linux, software video)
+## Earlier results (headless Chromium on Linux, software video)
 
 Playwright's Chromium uses the same engine as WebView2, so these numbers are a fair preview, but they are not the gate. Each row is a 20 to 30 s stress test. Drift is audio position minus video position as the player measures it.
 
@@ -63,17 +64,37 @@ Playwright's Chromium uses the same engine as WebView2, so these numbers are a f
 
 The desktop shell was also launched under WebKitGTK on Linux. The core, token and CORS worked and the clips loaded and decoded there. Linux sync was not measured, since Linux is deferred.
 
+## Nick's results (Arch Linux, desktop app on WebKitGTK)
+
+| Clip | Mode | Audio load | Max drift | p95 drift | Resyncs |
+| --- | --- | --- | --- | --- | --- |
+| 3 tracks | AudioBuffer | 613 ms | 59.1 ms | 21.9 ms | 6 |
+| 3 tracks | AudioBuffer | 613 ms | 21.2 ms | 21.0 ms | 0 |
+| 3 tracks 5 min 1080p60 | AudioBuffer | 2808 ms | 22.2 ms | 21.9 ms | 0 |
+
+No audible flam or skips. All tracks reported identical drift, so they stayed locked to each other. The roughly 20 ms is a near-constant audio-ahead-of-video offset in WebKitGTK's video path rather than drift, and an A/V offset setting can cancel it.
+
+Verdict (Nick, 2026-12-03): sync is fine, load time is the problem.
+
 ## Findings
 
-1. **AudioBuffer is tight but slow to open long clips.** Sync stayed under 12 ms with no resyncs through seeks, pauses and rate changes. Decoding a 5 minute clip with 3 tracks took 3.3 s, and it holds about 23 MB per stereo minute per track in memory (about 345 MB for that clip). That breaks the "click to playing under 0.5 s" budget.
-2. **Media element opens instantly but is looser.** It loaded in under 0.2 s at any length, but p95 drift was 14 to 24 ms and the long clip needed a few resyncs, each of which is an audible skip. At 2x it trailed the video by a steady 38 ms, just under the threshold.
+1. **AudioBuffer is tight but slow to open long clips.** Sync stayed under about 22 ms with no resyncs through seeks, pauses and rate changes. Decoding a 5 minute clip with 3 tracks took 2.8 to 3.3 s, and it holds about 23 MB per stereo minute per track in memory (about 345 MB for that clip). That breaks the "click to playing under 0.5 s" budget.
+2. **Media element opens instantly but is looser.** It loaded in under 0.2 s at any length, but p95 drift was 14 to 24 ms in Chromium and the long clip needed a few resyncs, each an audible skip. At 2x it trailed the video by a steady 38 ms.
 3. **AudioBuffer changes pitch at other rates.** Media elements keep pitch. This only matters for 0.5x and 2x preview.
+4. **Background decoding must not starve the next clip.** Decoding all tracks in parallel right away slowed the media elements of the next clip to 2 to 3 s when switching clips quickly. Decoding one track at a time after a 300 ms delay, and aborting downloads on close, fixed it.
 
-## Proposal (needs Nick's call after the Windows numbers)
+## Decision: hybrid backend
 
-Use a hybrid backend in M3: start every track on a media element so playback begins at once, decode the AudioBuffers in the background, and switch each track to its buffer at the next pause or seek once it is ready. That keeps time-to-clip under budget and gives buffer-level sync after a few seconds. The design doc already allows media elements "for long clips", so this is a refinement, not a change of direction. If WebView2 numbers show media elements alone stay under 40 ms, the simpler option is media elements only, with a small playback-rate nudge instead of hard resyncs.
+The hybrid backend fixes the load time and keeps buffer-level sync. Headless Chromium, 30 s stress tests:
 
-The browser fallback from the design doc also works today: `cargo run -p blackbox-server -- --media fixtures --ui ui/dist` prints a URL to open in Edge or Chrome.
+| Clip | Mode | Audio load | Max drift | p95 drift | Resyncs |
+| --- | --- | --- | --- | --- | --- |
+| 3 tracks 5 min 1080p60 | Hybrid | 46 ms | 18.2 ms | 8.1 ms | 0 |
+| 6 tracks | Hybrid | 40 ms | 11.5 ms | 9.6 ms | 0 |
+
+This refines the design doc, which already allowed media elements for long clips: the player always starts on media elements and moves to buffers in the background. Tracks longer than 20 minutes stay on media elements to cap memory. Follow-ups for M3: an A/V offset setting, and resyncing only when drift stays over the threshold for several checks, since WebKitGTK's video clock reports time in coarse steps.
+
+The browser fallback from the design doc also works: `cargo run -p blackbox-server -- --media fixtures --ui ui/dist` prints a URL to open in a browser.
 
 ## Running it from source
 
