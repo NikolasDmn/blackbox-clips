@@ -100,9 +100,11 @@ pub fn list(core: &Core) -> Vec<JobView> {
                         .map(|f| f.to_string_lossy().into_owned())
                         .unwrap_or(path),
                 ),
-                Ok(JobKind::BuildCache { clip_id }) => {
-                    ("build_cache".to_string(), format!("clip {clip_id}"))
-                }
+                Ok(JobKind::BuildCache { clip_id }) => (
+                    "build_cache".to_string(),
+                    c.query_row("select name from clip where id = ?1", [clip_id], |r| r.get(0))
+                        .unwrap_or_else(|_| format!("clip {clip_id}")),
+                ),
                 Err(_) => ("unknown".to_string(), String::new()),
             };
             Ok(JobView {
@@ -328,15 +330,20 @@ async fn import(ctx: &JobCtx, src: &Path, game: &str) -> Result<(), String> {
     let clip_id = core
         .db(|c| {
             let tx = c.unchecked_transaction()?;
-            tx.execute(
+            // Another worker may have imported the same content meanwhile.
+            let inserted = tx.execute(
                 "insert into clip (game_id, name, file_path, content_hash, recorded_at, added_at,
                    duration_ms, width, height, fps, container, video_codec, size_bytes, source_path)
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 on conflict (content_hash) do nothing",
                 params![
                     game_id, stem, rel, copied.hash, recorded, now(), info.duration_ms, info.width,
                     info.height, info.fps, info.container, info.video_codec, copied.size as i64, src_str
                 ],
             )?;
+            if inserted == 0 {
+                return Ok(None);
+            }
             let clip_id = tx.last_insert_rowid();
             for a in &info.audio {
                 tx.execute(
@@ -351,12 +358,17 @@ async fn import(ctx: &JobCtx, src: &Path, game: &str) -> Result<(), String> {
                 )?;
             }
             tx.commit()?;
-            Ok(clip_id)
+            Ok(Some(clip_id))
         })
         .map_err(|e| {
             let _ = std::fs::remove_file(&copied.path);
             e.to_string()
         })?;
+    let Some(clip_id) = clip_id else {
+        let _ = std::fs::remove_file(&copied.path);
+        core.emit(Event::Inbox);
+        return Ok(());
+    };
 
     enqueue(core, &JobKind::BuildCache { clip_id }).map_err(|e| e.to_string())?;
     core.emit(Event::Library);

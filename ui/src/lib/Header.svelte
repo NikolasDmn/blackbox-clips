@@ -1,0 +1,95 @@
+<script lang="ts">
+  import { store } from './store.svelte';
+  import JobsPanel from './JobsPanel.svelte';
+
+  let { back = false }: { back?: boolean } = $props();
+  let jobsOpen = $state(false);
+</script>
+
+<header>
+  {#if back}
+    <a class="button" href="#/">‹ Library</a>
+  {/if}
+  <a class="brand" href="#/" aria-label="Blackbox Clips library">
+    <span class="logo">
+      <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M3 1.5v11l9-5.5z" fill="#0b0c0d" />
+      </svg>
+    </span>
+    <span class="name">Blackbox Clips</span>
+  </a>
+  <div class="grow"></div>
+  <div class="jobs">
+    <button class="link" onclick={() => (jobsOpen = !jobsOpen)} aria-expanded={jobsOpen}>
+      <span class="dot" class:idle={store.activeJobs === 0}></span>
+      {store.activeJobs === 0
+        ? 'No jobs running'
+        : `${store.activeJobs} job${store.activeJobs === 1 ? '' : 's'} running`}
+    </button>
+    {#if jobsOpen}
+      <JobsPanel onclose={() => (jobsOpen = false)} />
+    {/if}
+  </div>
+  {#if !back}
+    <a class="button primary" href="#/inbox">Inbox · {store.newCount}</a>
+  {/if}
+</header>
+
+<style>
+  header {
+    height: 64px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 0 24px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: inherit;
+    text-decoration: none;
+  }
+  .logo {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--radius);
+    background: var(--accent);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .name {
+    font-size: 17px;
+    font-weight: 700;
+  }
+  .grow {
+    flex: 1;
+  }
+  .jobs {
+    position: relative;
+  }
+  .link {
+    background: none;
+    border: 0;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    padding: 4px 6px;
+  }
+  .link:hover {
+    color: var(--text);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: var(--radius);
+    background: var(--accent);
+  }
+  .dot.idle {
+    background: var(--line-strong);
+  }
+</style>

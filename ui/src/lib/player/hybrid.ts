@@ -21,11 +21,7 @@ export class HybridTrack implements TrackHandle {
   private readonly fadeMs: number;
   private readonly later: (fn: () => void, ms: number) => void;
 
-  constructor(
-    first: TrackHandle,
-    upgrade: Promise<TrackHandle | null>,
-    options: HybridOptions = {},
-  ) {
+  constructor(first: TrackHandle, upgrade: Promise<TrackHandle | null>, options: HybridOptions = {}) {
     this.active = first;
     this.fadeMs = options.fadeMs ?? 40;
     this.later = options.later ?? ((fn, ms) => setTimeout(fn, ms));

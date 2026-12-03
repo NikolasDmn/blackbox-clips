@@ -1,0 +1,446 @@
+<script lang="ts">
+  import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
+  import { bytes, channels, codec, date, duration } from '../lib/format';
+  import Header from '../lib/Header.svelte';
+  import { store } from '../lib/store.svelte';
+
+  let detail = $state<ClipDetail | null>(null);
+  let reported = false;
+
+  const current = $derived(store.games.find((g) => g.id === store.gameFilter));
+  const total = $derived(store.games.reduce((n, g) => n + g.count, 0));
+
+  // Launch timing: first time the grid has real data on screen.
+  $effect(() => {
+    if (store.clipsLoaded && !reported) {
+      reported = true;
+      requestAnimationFrame(() => void api.timing('launch_to_grid', sinceLaunch()).catch(() => {}));
+    }
+  });
+
+  $effect(() => {
+    const id = store.selected;
+    // Refetch when the clip list changes too, so the pane picks up new
+    // thumbnails and track info.
+    void store.clips;
+    if (id === null) {
+      detail = null;
+      return;
+    }
+    api.clip(id).then(
+      (d) => {
+        if (store.selected === id) detail = d;
+      },
+      () => (detail = null),
+    );
+  });
+
+  // Thumbnails appear after import; bust the browser cache when they do.
+  const thumb = (id: number, ready: boolean) => `${cacheUrl(id, 'thumb.jpg')}&r=${ready ? 1 : 0}`;
+
+  const hide = (e: Event) => ((e.currentTarget as HTMLElement).style.visibility = 'hidden');
+  const show = (e: Event) => ((e.currentTarget as HTMLElement).style.visibility = '');
+
+  function initials(name: string): string {
+    return name.trim().charAt(0).toUpperCase() || '?';
+  }
+
+  const sorts: { value: ClipSort; label: string }[] = [
+    { value: 'added', label: 'Date added' },
+    { value: 'recorded', label: 'Date recorded' },
+    { value: 'name', label: 'Name' },
+  ];
+</script>
+
+<div class="app">
+  <Header />
+
+  <div class="body">
+    <nav class="panel sidebar">
+      <span class="title">Library</span>
+      <div class="scroll col">
+        <div class="group">
+          <button class="item" class:active={store.gameFilter === null} onclick={() => store.setGame(null)}>
+            <span>All clips</span><span class="mono count">{total}</span>
+          </button>
+          <a class="item" href="#/inbox">
+            <span>Inbox</span><span class="mono count">{store.newCount}</span>
+          </a>
+        </div>
+        <div class="group">
+          <div class="heading">Games</div>
+          {#each store.games as g (g.id)}
+            <button class="item game" class:active={store.gameFilter === g.id} onclick={() => store.setGame(g.id)}>
+              <span class="tile">{initials(g.name)}</span>
+              <span class="gname">{g.name}</span>
+              <span class="mono count">{g.count}</span>
+            </button>
+          {:else}
+            <p class="hint">Games appear here after the first import.</p>
+          {/each}
+        </div>
+      </div>
+    </nav>
+
+    <main>
+      <div class="toolbar">
+        <h1>{current?.name ?? 'All clips'}</h1>
+        <div class="grow"></div>
+        <span class="muted">{store.clips.length} clip{store.clips.length === 1 ? '' : 's'}</span>
+        <label class="sort">
+          <span class="visually-hidden">Sort by</span>
+          <select value={store.sort} onchange={(e) => store.setSort(e.currentTarget.value as ClipSort)}>
+            {#each sorts as s (s.value)}
+              <option value={s.value}>{s.label}</option>
+            {/each}
+          </select>
+        </label>
+      </div>
+
+      {#if store.error}
+        <div class="error mono">{store.error}</div>
+      {/if}
+
+      {#if store.clipsLoaded && store.clips.length === 0}
+        <div class="empty">
+          <p>No clips yet.</p>
+          <p class="muted">Add the folders your recorder saves to, then import clips from the inbox.</p>
+          <a class="button primary" href="#/inbox">Open inbox</a>
+        </div>
+      {:else}
+        <div class="grid">
+          {#each store.clips as c (c.id)}
+            <button
+              class="card"
+              class:selected={store.selected === c.id}
+              onclick={() => (store.selected = c.id)}
+              aria-pressed={store.selected === c.id}
+            >
+              <div class="poster">
+                <img src={thumb(c.id, c.cacheReady)} alt="" loading="lazy" onload={show} onerror={hide} />
+                {#if !c.cacheReady}
+                  <span class="badge preparing mono">preparing</span>
+                {/if}
+                <span class="badge dur mono">{duration(c.durationMs)}</span>
+              </div>
+              <div class="cname">{c.name}</div>
+              <div class="meta">{c.game} · {date(c.recordedAt ?? c.addedAt)}</div>
+            </button>
+          {/each}
+        </div>
+      {/if}
+    </main>
+
+    <aside class="panel details">
+      <span class="title">Details</span>
+      <div class="scroll col">
+        {#if detail}
+          <div class="big-poster">
+            <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
+          </div>
+          <div>
+            <div class="dname">{detail.name}</div>
+            <div class="muted small">{detail.game} · {date(detail.recordedAt ?? detail.addedAt)}</div>
+          </div>
+          <div class="mono tech">
+            {detail.width}×{detail.height} · {detail.fps ? Math.round(detail.fps) : '–'} fps · {codec(
+              detail.videoCodec,
+            )} · {bytes(detail.sizeBytes)}
+          </div>
+          <div>
+            <div class="heading">Audio tracks</div>
+            {#each detail.tracks as t (t.idx)}
+              <div class="track"><span>{t.label}</span><span class="muted">{channels(t.channels)}</span></div>
+            {/each}
+          </div>
+          <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
+          <p class="muted small">Playback and editing arrive in the next milestones.</p>
+        {:else}
+          <p class="muted small">Select a clip to see its details.</p>
+        {/if}
+      </div>
+    </aside>
+  </div>
+
+  <footer class="mono">
+    <span>{store.library?.clipCount ?? 0} clips</span>
+    <span>{store.activeJobs} jobs running</span>
+    <div class="grow"></div>
+    <span title="Library folder">{store.library?.root ?? ''}</span>
+    <span>{bytes(store.library?.sizeBytes ?? 0)}</span>
+  </footer>
+</div>
+
+<style>
+  .app {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 16px;
+    padding: 10px 16px 12px;
+  }
+  .sidebar {
+    width: 232px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 10px 16px;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .details .col {
+    gap: 14px;
+  }
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .heading {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    padding: 0 10px 6px;
+  }
+  .details .heading {
+    padding: 0 0 6px;
+  }
+  .item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 10px;
+    border: 0;
+    border-radius: var(--radius);
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    text-decoration: none;
+    font-size: 14px;
+  }
+  .item:hover {
+    background: var(--raised);
+  }
+  .item.active {
+    background: rgba(111, 211, 180, 0.12);
+    color: #b9ecda;
+  }
+  .game {
+    padding: 5px 10px;
+  }
+  .tile {
+    width: 24px;
+    height: 24px;
+    flex: none;
+    border-radius: var(--radius);
+    background: var(--line-strong);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text);
+  }
+  .gname {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .count {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .hint {
+    color: var(--muted);
+    font-size: 12px;
+    margin: 0 10px;
+  }
+  main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .toolbar {
+    height: 36px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  h1 {
+    font-size: 22px;
+    font-weight: 700;
+    margin: 0;
+  }
+  .grow {
+    flex: 1;
+  }
+  .muted {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .small {
+    font-size: 12px;
+  }
+  .grid {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    gap: 14px;
+    align-content: start;
+    padding: 2px;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 8px;
+    min-width: 0;
+    text-align: left;
+    background: #1d1e20;
+    border: 1px solid #242527;
+    border-radius: var(--radius);
+  }
+  .card:hover {
+    border-color: var(--line-strong);
+  }
+  .card.selected {
+    border-color: rgba(111, 211, 180, 0.7);
+  }
+  .poster {
+    position: relative;
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius);
+    background: #17181a;
+    overflow: hidden;
+  }
+  .poster img,
+  .big-poster img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .badge {
+    position: absolute;
+    bottom: 6px;
+    background: rgba(7, 8, 13, 0.7);
+    border-radius: var(--radius);
+    padding: 1px 7px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .dur {
+    right: 6px;
+  }
+  .preparing {
+    left: 6px;
+    color: var(--muted);
+    font-weight: 400;
+  }
+  .cname {
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 4px;
+  }
+  .meta {
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding: 0 4px 4px;
+  }
+  .empty {
+    margin: 80px auto;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .empty p {
+    margin: 0;
+  }
+  .empty .button {
+    margin-top: 12px;
+  }
+  .details {
+    width: 320px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 16px 16px;
+  }
+  .big-poster {
+    aspect-ratio: 16 / 9;
+    border-radius: var(--radius);
+    background: #17181a;
+    overflow: hidden;
+  }
+  .dname {
+    font-size: 18px;
+    font-weight: 700;
+    word-break: break-word;
+  }
+  .tech {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .track {
+    display: flex;
+    justify-content: space-between;
+    padding: 5px 0;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .path {
+    color: var(--muted);
+    font-size: 11px;
+    word-break: break-all;
+  }
+  .error {
+    padding: 8px 12px;
+    border: 1px solid var(--bad);
+    border-radius: var(--radius);
+    color: var(--bad);
+    font-size: 12px;
+  }
+  footer {
+    height: 28px;
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    padding: 0 24px;
+    border-top: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+  }
+</style>

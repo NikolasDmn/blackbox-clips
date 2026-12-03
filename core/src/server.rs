@@ -523,7 +523,8 @@ async fn events(
             Ok(Event::Library) => "library",
             Err(_) => "all",
         };
-        Some(Ok(SseEvent::default().event(name).data("")))
+        // Browsers drop events with no data, so send the name as data too.
+        Some(Ok(SseEvent::default().event(name).data(name)))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
 }

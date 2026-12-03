@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import { listFixtures, mediaUrl, type Fixture } from '../lib/api';
+  import { listFixtures, fixtureUrl as mediaUrl, type Fixture } from '../lib/api';
   import { MultiTrackPlayer, type DriftStats } from '../lib/player/MultiTrackPlayer';
   import { HybridBackend, createBackend, type BackendName } from '../lib/player/backends';
   import { runStress, type StressStep } from './stress';
@@ -196,7 +196,7 @@
 
 <div class="shell">
   <header>
-    <span class="brand">Blackbox Clips</span>
+    <a class="brand" href="#/">Blackbox Clips</a>
     <span class="muted">Sync spike</span>
     <div class="grow"></div>
     <label>
@@ -254,7 +254,12 @@
             disabled={!player}
             aria-label="Seek"
           />
-          <select class="mono" value={rate} onchange={(e) => setRate(+e.currentTarget.value)} aria-label="Playback rate">
+          <select
+            class="mono"
+            value={rate}
+            onchange={(e) => setRate(+e.currentTarget.value)}
+            aria-label="Playback rate"
+          >
             {#each RATES as r (r)}
               <option value={r}>{r}×</option>
             {/each}
@@ -279,7 +284,9 @@
               aria-label="Track {i + 1} volume"
             />
             <span class="mono gain">{Math.round(t.gain * 100)}%</span>
-            <div class="meter"><div style:width="{(levels[i] ?? 0) * 100}%" style:background={COLORS[i % COLORS.length]}></div></div>
+            <div class="meter">
+              <div style:width="{(levels[i] ?? 0) * 100}%" style:background={COLORS[i % COLORS.length]}></div>
+            </div>
             <span class="mono drift {driftClass(stats?.lastMs[i])}">{ms(stats?.lastMs[i])}</span>
           </div>
         {:else}
@@ -292,20 +299,32 @@
       <div class="panel">
         <span class="title">Sync</span>
         <dl class="mono">
-          <dt>clip</dt><dd>{loaded?.fixture.name ?? '–'}</dd>
-          <dt>backend</dt><dd>{loaded?.mode ?? '–'}</dd>
+          <dt>clip</dt>
+          <dd>{loaded?.fixture.name ?? '–'}</dd>
+          <dt>backend</dt>
+          <dd>{loaded?.mode ?? '–'}</dd>
           {#if loaded?.mode === 'hybrid'}
-            <dt>buffers ready</dt><dd>{buffersReady} / {loaded.fixture.tracks}</dd>
+            <dt>buffers ready</dt>
+            <dd>{buffersReady} / {loaded.fixture.tracks}</dd>
           {/if}
-          <dt>audio load</dt><dd>{loadMs === null ? '–' : `${Math.round(loadMs)} ms`}</dd>
-          <dt>output latency</dt><dd>{latencyMs.toFixed(1)} ms</dd>
-          <dt>threshold</dt><dd>{player?.driftThresholdMs ?? 40} ms</dd>
-          <dt>samples</dt><dd>{stats?.samples ?? 0}</dd>
-          <dt>max drift</dt><dd class={driftClass(stats?.maxMs)}>{ms(stats?.maxMs)}</dd>
-          <dt>p95 drift</dt><dd class={driftClass(stats?.p95Ms)}>{ms(stats?.p95Ms)}</dd>
-          <dt>mean drift</dt><dd>{ms(stats?.meanAbsMs)}</dd>
-          <dt>resyncs</dt><dd>{stats?.resyncs ?? 0}</dd>
-          <dt>seek restart</dt><dd>{ms(stats?.lastSeekRestartMs)}</dd>
+          <dt>audio load</dt>
+          <dd>{loadMs === null ? '–' : `${Math.round(loadMs)} ms`}</dd>
+          <dt>output latency</dt>
+          <dd>{latencyMs.toFixed(1)} ms</dd>
+          <dt>threshold</dt>
+          <dd>{player?.driftThresholdMs ?? 40} ms</dd>
+          <dt>samples</dt>
+          <dd>{stats?.samples ?? 0}</dd>
+          <dt>max drift</dt>
+          <dd class={driftClass(stats?.maxMs)}>{ms(stats?.maxMs)}</dd>
+          <dt>p95 drift</dt>
+          <dd class={driftClass(stats?.p95Ms)}>{ms(stats?.p95Ms)}</dd>
+          <dt>mean drift</dt>
+          <dd>{ms(stats?.meanAbsMs)}</dd>
+          <dt>resyncs</dt>
+          <dd>{stats?.resyncs ?? 0}</dd>
+          <dt>seek restart</dt>
+          <dd>{ms(stats?.lastSeekRestartMs)}</dd>
         </dl>
         <label class="row">
           <span class="muted">A/V offset</span>
@@ -328,7 +347,14 @@
         <span class="title">Stress test</span>
         <p class="muted small">Random seeks, pauses and rate changes. Stats reset when it starts.</p>
         <div class="row">
-          <input type="number" min="10" max="600" step="10" bind:value={stressSeconds} aria-label="Duration in seconds" />
+          <input
+            type="number"
+            min="10"
+            max="600"
+            step="10"
+            bind:value={stressSeconds}
+            aria-label="Duration in seconds"
+          />
           <span class="muted mono">s</span>
           <button class:primary={!stressing} onclick={stress} disabled={!player}>{stressing ? 'Stop' : 'Run'}</button>
         </div>
@@ -364,6 +390,8 @@
     font-size: 13px;
   }
   .brand {
+    color: inherit;
+    text-decoration: none;
     font-weight: 600;
     font-size: 16px;
   }
