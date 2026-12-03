@@ -5,6 +5,7 @@
   import { onMount } from 'svelte';
   import { api, type ClipDetail, type ExportEstimate, type ExportSettings, type Preset } from './api';
   import { bytes } from './format';
+  import { store } from './store.svelte';
   import { timecode } from './segments';
 
   let {
@@ -108,6 +109,7 @@
     }
   }
 
+  const warning = $derived(store.settings?.sizeWarnings === false ? null : (estimate?.warning ?? null));
   const mutedCount = $derived(clip.tracks.filter((t) => t.muted).length);
   const mb = (n: number) => `${n.toFixed(1)} MB`;
 </script>
@@ -264,8 +266,8 @@
               Fast cuts start at the keyframe before each in-point, so a part can begin a moment early.
             </p>
           {/if}
-          {#if estimate.warning}
-            {@const w = estimate.warning}
+          {#if warning}
+            {@const w = warning}
             <div class="warning">
               <strong>Low quality</strong>
               <p class="small">
@@ -304,7 +306,7 @@
         <div class="actions">
           <button onclick={onclose}>Cancel</button>
           <button class="primary" onclick={run} disabled={busy || !estimate}>
-            {estimate?.warning ? 'Export anyway' : 'Export'}
+            {warning ? 'Export anyway' : 'Export'}
           </button>
         </div>
       </div>

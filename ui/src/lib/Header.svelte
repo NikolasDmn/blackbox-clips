@@ -30,6 +30,7 @@
       <JobsPanel onclose={() => (jobsOpen = false)} />
     {/if}
   </div>
+  <a class="link" href="#/settings">Settings</a>
   {#if !back}
     <a class="button primary" href="#/inbox">Inbox · {store.newCount}</a>
   {/if}
@@ -71,6 +72,7 @@
     position: relative;
   }
   .link {
+    text-decoration: none;
     background: none;
     border: 0;
     color: var(--muted);

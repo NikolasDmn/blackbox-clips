@@ -228,7 +228,7 @@ export interface InboxEntry {
 
 export interface Job {
   id: number;
-  kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'unknown';
+  kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'bake' | 'unknown';
   label: string;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
@@ -237,6 +237,32 @@ export interface Job {
 }
 
 export type ClipSort = 'added' | 'recorded' | 'name';
+
+export type StorageMode = 'keep' | 'save';
+
+export interface AppSettings {
+  storageMode: StorageMode;
+  /** Default for the inbox's "delete originals after import" choice. */
+  deleteOriginals: boolean;
+  /** Days a baked clip's previous version stays in the library trash. */
+  keepPreviousDays: number;
+  /** Folder with ffmpeg and ffprobe instead of the bundled ones. */
+  ffmpegDir: string | null;
+  sizeWarnings: boolean;
+  /** Positive plays audio later than the video. */
+  avOffsetMs: number;
+}
+
+export interface BakePreview {
+  currentBytes: number | null;
+  expectedBytes: number | null;
+  keptMs: number;
+  durationMs: number;
+  tracksBefore: number;
+  tracksAfter: number;
+  keepPreviousDays: number;
+  changes: boolean;
+}
 
 export interface ClipFilter {
   game: number | null;
@@ -315,7 +341,14 @@ export const api = {
   removeSource: (id: number) => request<unknown>('DELETE', `/api/sources/${id}`),
   inbox: () => getJson<InboxEntry[]>('/api/inbox'),
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
-  importPaths: (paths: string[]) => request<{ queued: number }>('POST', '/api/import', { paths }),
+  importPaths: (paths: string[], deleteOriginals = false) =>
+    request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals }),
+  settings: () => getJson<AppSettings>('/api/settings'),
+  saveSettings: (s: AppSettings) => request<AppSettings>('PUT', '/api/settings', s),
+  bakePreview: (id: number, mode: 'fast' | 'accurate') =>
+    request<BakePreview>('POST', `/api/clips/${id}/bake/preview`, { mode }),
+  bake: (id: number, mode: 'fast' | 'accurate') => request<unknown>('POST', `/api/clips/${id}/bake`, { mode }),
+  deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
   jobs: () => getJson<Job[]>('/api/jobs'),
   cancelJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/cancel`, {}),
   timing: (name: string, ms: number) => request<unknown>('POST', '/api/timing', { name, ms }),
@@ -323,12 +356,12 @@ export const api = {
 
 export const listFixtures = api.fixtures;
 
-export type CoreEvent = 'jobs' | 'inbox' | 'library' | 'all';
+export type CoreEvent = 'jobs' | 'inbox' | 'library' | 'settings' | 'all';
 
 /** Subscribe to change notifications from the core. Returns unsubscribe. */
 export function subscribe(onEvent: (e: CoreEvent) => void): () => void {
   const source = new EventSource(withToken('/api/events'));
-  for (const name of ['jobs', 'inbox', 'library', 'all'] as const) {
+  for (const name of ['jobs', 'inbox', 'library', 'settings', 'all'] as const) {
     source.addEventListener(name, () => onEvent(name));
   }
   // After a dropped connection we may have missed events.

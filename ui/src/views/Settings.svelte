@@ -1,0 +1,337 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { api, type AppSettings, type Preset } from '../lib/api';
+  import Header from '../lib/Header.svelte';
+  import { store } from '../lib/store.svelte';
+
+  const SECTIONS = [
+    ['storage', 'Storage'],
+    ['playback', 'Playback'],
+    ['encoding', 'Encoding'],
+    ['tools', 'ffmpeg'],
+    ['about', 'About'],
+  ] as const;
+
+  let draft = $state<AppSettings | null>(null);
+  let saved = $state<AppSettings | null>(null);
+  let presets = $state<Preset[]>([]);
+  let message = $state('');
+  let error = $state('');
+  let busy = $state(false);
+  let ffmpegText = $state('');
+
+  onMount(async () => {
+    try {
+      const [s, p] = await Promise.all([api.settings(), api.presets()]);
+      saved = s;
+      draft = { ...s };
+      ffmpegText = s.ffmpegDir ?? '';
+      presets = p;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  });
+
+  const dirty = $derived(
+    !!draft && !!saved && JSON.stringify({ ...draft, ffmpegDir: ffmpegText.trim() || null }) !== JSON.stringify(saved),
+  );
+
+  async function save() {
+    if (!draft) return;
+    busy = true;
+    error = '';
+    message = '';
+    try {
+      const next = await api.saveSettings({ ...draft, ffmpegDir: ffmpegText.trim() || null });
+      const toolsChanged = next.ffmpegDir !== saved?.ffmpegDir;
+      saved = next;
+      draft = { ...next };
+      store.settings = next;
+      message = toolsChanged ? 'Saved. The ffmpeg folder is used from the next start.' : 'Saved.';
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function revert() {
+    if (!saved) return;
+    draft = { ...saved };
+    ffmpegText = saved.ffmpegDir ?? '';
+    error = '';
+  }
+
+  const res = (h: number | null) => (h === null ? 'source' : `${h}p`);
+</script>
+
+<div class="app">
+  <Header back />
+
+  <div class="body">
+    <nav aria-label="Settings sections">
+      <h1>Settings</h1>
+      {#each SECTIONS as [id, label] (id)}
+        <a href="#/settings" onclick={(e) => (e.preventDefault(), document.getElementById(id)?.scrollIntoView())}>
+          {label}
+        </a>
+      {/each}
+    </nav>
+
+    {#if draft}
+      <div class="content">
+        <section class="panel" id="storage">
+          <span class="title">Storage</span>
+          <fieldset>
+            <label class="choice">
+              <input type="radio" bind:group={draft.storageMode} value="keep" />
+              <span>
+                <strong>Keep everything</strong>
+                <span class="muted">Edits stay as notes on the clip. Library files never change.</span>
+              </span>
+            </label>
+            <label class="choice">
+              <input type="radio" bind:group={draft.storageMode} value="save" />
+              <span>
+                <strong>Save storage</strong>
+                <span class="muted">
+                  Adds a Bake button that writes cuts and the mix into the library file to save space.
+                </span>
+              </span>
+            </label>
+          </fieldset>
+          {#if draft.storageMode === 'save'}
+            <p class="warn">
+              A bake replaces the library file. Anything cut away, and any muted track, is gone for good unless you keep
+              previous versions below. Every bake still asks first.
+            </p>
+            <label class="row">
+              Keep previous versions for
+              <input type="number" min="0" max="365" bind:value={draft.keepPreviousDays} />
+              days
+              <span class="muted small">(0 deletes them right away)</span>
+            </label>
+          {/if}
+          <label class="row">
+            <input type="checkbox" bind:checked={draft.deleteOriginals} />
+            Delete originals after import by default
+          </label>
+          <p class="muted small">
+            An original is only deleted once its library copy matches it in size and hash. It goes to the system trash.
+          </p>
+        </section>
+
+        <section class="panel" id="playback">
+          <span class="title">Playback</span>
+          <label class="row">
+            Audio offset
+            <input type="number" min="-500" max="500" step="5" bind:value={draft.avOffsetMs} />
+            ms
+          </label>
+          <p class="muted small">
+            Plays all audio tracks later (positive) or earlier (negative) than the video, if sound and picture look out
+            of step on this computer.
+          </p>
+        </section>
+
+        <section class="panel" id="encoding">
+          <span class="title">Encoding</span>
+          <label class="row">
+            <input type="checkbox" bind:checked={draft.sizeWarnings} />
+            Warn when a clip is too long to fit its size limit at acceptable quality
+          </label>
+          <table class="presets">
+            <thead>
+              <tr>
+                <th>Preset</th><th>Resolution</th><th>Frame rate</th><th>Size limit</th><th>Video</th><th>Audio</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each presets as p (p.id)}
+                <tr>
+                  <td>{p.name}</td>
+                  <td class="mono">{res(p.height)}</td>
+                  <td class="mono">{p.fps ?? 'source'}</td>
+                  <td class="mono">{p.sizeLimitMb === null ? 'none' : `${p.sizeLimitMb} MB`}</td>
+                  <td class="mono">
+                    {p.videoKbps === null ? (p.sizeLimitMb ? 'auto' : 'source') : `${p.videoKbps / 1000} Mbps`}
+                  </td>
+                  <td class="mono">{p.audioKbps === null ? 'copy' : `${p.audioKbps} kbps`}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </section>
+
+        <section class="panel" id="tools">
+          <span class="title">ffmpeg</span>
+          <label class="row wide">
+            Folder
+            <input
+              type="text"
+              class="mono"
+              bind:value={ffmpegText}
+              placeholder="Bundled copy"
+              aria-label="ffmpeg folder"
+            />
+          </label>
+          <p class="muted small">
+            Leave empty to use the ffmpeg that ships with the app. A folder must hold both ffmpeg and ffprobe. Applies
+            from the next start.
+          </p>
+        </section>
+
+        <section class="panel" id="about">
+          <span class="title">About</span>
+          <p class="small">Blackbox Clips keeps everything on this computer. It has no accounts, ads or tracking.</p>
+          {#if store.library}
+            <p class="small muted">Library: <span class="mono">{store.library.root}</span></p>
+          {/if}
+        </section>
+      </div>
+    {:else if error}
+      <p class="error">{error}</p>
+    {/if}
+  </div>
+
+  <div class="actions">
+    {#if error && draft}<span class="error small">{error}</span>{/if}
+    {#if message}<span class="muted small">{message}</span>{/if}
+    <div class="grow"></div>
+    <button onclick={revert} disabled={!dirty || busy}>Revert</button>
+    <button class="primary" onclick={save} disabled={!dirty || busy}>Save changes</button>
+  </div>
+</div>
+
+<style>
+  .app {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 180px 1fr;
+    gap: 24px;
+    padding: 6px 24px 0;
+  }
+  nav {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  h1 {
+    margin: 0 0 12px;
+    font-size: 22px;
+  }
+  nav a {
+    color: var(--muted);
+    text-decoration: none;
+    padding: 5px 8px;
+    border-radius: var(--radius);
+    font-size: 13px;
+  }
+  nav a:hover {
+    color: var(--text);
+    background: var(--raised);
+  }
+  .content {
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    padding: 12px 4px 24px 0;
+    max-width: 760px;
+  }
+  .panel {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  fieldset {
+    border: 0;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .choice {
+    display: flex;
+    gap: 10px;
+    align-items: flex-start;
+    font-size: 13px;
+  }
+  .choice > span {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+  }
+  .row input[type='number'] {
+    width: 72px;
+  }
+  .wide input {
+    flex: 1;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 4px 8px;
+    font-size: 12px;
+  }
+  input[type='radio'],
+  input[type='checkbox'] {
+    accent-color: var(--accent);
+  }
+  p {
+    margin: 0;
+  }
+  .small {
+    font-size: 12px;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .warn {
+    font-size: 12px;
+    color: var(--warn);
+    border: 1px solid var(--warn);
+    border-radius: var(--radius);
+    padding: 8px 10px;
+  }
+  .error {
+    color: var(--bad);
+  }
+  .presets {
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  .presets th {
+    text-align: left;
+    color: var(--muted);
+    font-weight: 500;
+    padding: 4px 12px 4px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .presets td {
+    padding: 5px 12px 5px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 24px 16px;
+    border-top: 1px solid var(--line);
+  }
+  .grow {
+    flex: 1;
+  }
+</style>

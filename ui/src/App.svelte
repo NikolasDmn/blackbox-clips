@@ -4,6 +4,7 @@
   import Inbox from './views/Inbox.svelte';
   import Organize from './views/Organize.svelte';
   import Player from './views/Player.svelte';
+  import Settings from './views/Settings.svelte';
   import SyncSpike from './spike/SyncSpike.svelte';
   import { store } from './lib/store.svelte';
 
@@ -33,6 +34,8 @@
   <Inbox />
 {:else if current === 'organize'}
   <Organize />
+{:else if current === 'settings'}
+  <Settings />
 {:else if clipId !== null}
   {#key clipId}
     <Player id={clipId} />
