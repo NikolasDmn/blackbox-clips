@@ -102,8 +102,10 @@ pub fn list(core: &Core) -> Vec<JobView> {
                 ),
                 Ok(JobKind::BuildCache { clip_id }) => (
                     "build_cache".to_string(),
-                    c.query_row("select name from clip where id = ?1", [clip_id], |r| r.get(0))
-                        .unwrap_or_else(|_| format!("clip {clip_id}")),
+                    c.query_row("select name from clip where id = ?1", [clip_id], |r| {
+                        r.get(0)
+                    })
+                    .unwrap_or_else(|_| format!("clip {clip_id}")),
                 ),
                 Err(_) => ("unknown".to_string(), String::new()),
             };

@@ -427,7 +427,11 @@ async fn identical_files_imported_together_become_one_clip() {
     std::fs::create_dir_all(source.join("A")).unwrap();
     std::fs::create_dir_all(source.join("B")).unwrap();
     make_clip(&source.join("A").join("one.mkv"));
-    std::fs::copy(source.join("A").join("one.mkv"), source.join("B").join("copy.mkv")).unwrap();
+    std::fs::copy(
+        source.join("A").join("one.mkv"),
+        source.join("B").join("copy.mkv"),
+    )
+    .unwrap();
     let old = SystemTime::now() - Duration::from_secs(60);
     std::fs::File::options()
         .write(true)
@@ -435,18 +439,42 @@ async fn identical_files_imported_together_become_one_clip() {
         .unwrap()
         .set_modified(old)
         .unwrap();
-    send(&s, post("/api/sources", serde_json::json!({ "path": source }))).await;
+    send(
+        &s,
+        post("/api/sources", serde_json::json!({ "path": source })),
+    )
+    .await;
     wait_for("both files listed as new", async || {
         let inbox = json(send(&s, get("/api/inbox")).await).await;
-        inbox.as_array().unwrap().iter().filter(|e| e["status"] == "new").count() == 2
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["status"] == "new")
+            .count()
+            == 2
     })
     .await;
     let inbox = json(send(&s, get("/api/inbox")).await).await;
-    let paths: Vec<_> = inbox.as_array().unwrap().iter().map(|e| e["path"].clone()).collect();
-    send(&s, post("/api/import", serde_json::json!({ "paths": paths }))).await;
+    let paths: Vec<_> = inbox
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].clone())
+        .collect();
+    send(
+        &s,
+        post("/api/import", serde_json::json!({ "paths": paths })),
+    )
+    .await;
     wait_for("imports to finish", async || {
         let jobs = json(send(&s, get("/api/jobs")).await).await;
-        let imports: Vec<_> = jobs.as_array().unwrap().iter().filter(|j| j["kind"] == "import").collect();
+        let imports: Vec<_> = jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|j| j["kind"] == "import")
+            .collect();
         imports.len() == 2 && imports.iter().all(|j| j["state"] == "done")
     })
     .await;
@@ -454,7 +482,11 @@ async fn identical_files_imported_together_become_one_clip() {
     assert_eq!(clips.as_array().unwrap().len(), 1);
     let files: usize = ["A", "B"]
         .iter()
-        .map(|g| std::fs::read_dir(s.core.library.clips_dir().join(g)).map(|d| d.count()).unwrap_or(0))
+        .map(|g| {
+            std::fs::read_dir(s.core.library.clips_dir().join(g))
+                .map(|d| d.count())
+                .unwrap_or(0)
+        })
         .sum();
     assert_eq!(files, 1, "the duplicate copy is removed");
 }
