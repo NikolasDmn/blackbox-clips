@@ -490,3 +490,149 @@ async fn identical_files_imported_together_become_one_clip() {
         .sum();
     assert_eq!(files, 1, "the duplicate copy is removed");
 }
+
+fn request(method: &str, uri: &str, json: serde_json::Value) -> Request<Body> {
+    Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("x-blackbox-token", TOKEN)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json.to_string()))
+        .unwrap()
+}
+
+#[tokio::test]
+async fn organizes_and_searches_clips() {
+    let s = setup();
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Apex')", [])?;
+            for (id, name) in [(1, "Clutch"), (2, "Wipe")] {
+                c.execute(
+                    "insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                     values (?1, 1, ?2, 'x', ?1, '2026-01-01')",
+                    rusqlite::params![id, name],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let mut events = s.core.events.subscribe();
+
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            "/api/clips/1",
+            serde_json::json!({ "notes": "roof 1v3", "favourite": true, "game": "Valorant" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(events.try_recv().is_ok(), "edits notify the UI");
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/people",
+            serde_json::json!({ "names": ["Sam", " riley "] }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/2/tags",
+            serde_json::json!({ "names": ["lol"] }),
+        ),
+    )
+    .await;
+    send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/2/people",
+            serde_json::json!({ "names": ["SAM"] }),
+        ),
+    )
+    .await;
+
+    let people = json(send(&s, get("/api/people")).await).await;
+    assert_eq!(people[0]["name"], "riley");
+    assert_eq!(people[1]["name"], "Sam");
+    assert_eq!(people[1]["count"], 2);
+    let sam = people[1]["id"].as_i64().unwrap();
+    let riley = people[0]["id"].as_i64().unwrap();
+
+    let ids = |v: serde_json::Value| -> Vec<i64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["id"].as_i64().unwrap())
+            .collect()
+    };
+    let mut both = ids(json(send(&s, get(&format!("/api/clips?people={sam}"))).await).await);
+    both.sort();
+    assert_eq!(both, vec![1, 2]);
+    assert_eq!(
+        ids(json(send(&s, get(&format!("/api/clips?people={sam},{riley}"))).await).await),
+        vec![1]
+    );
+    assert_eq!(
+        ids(json(send(&s, get("/api/clips?q=roof")).await).await),
+        vec![1]
+    );
+    assert_eq!(
+        ids(json(send(&s, get("/api/clips?q=lol")).await).await),
+        vec![2]
+    );
+    assert_eq!(
+        ids(json(send(&s, get("/api/clips?favourite=true")).await).await),
+        vec![1]
+    );
+
+    let clip = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(clip["game"], "Valorant");
+    assert_eq!(clip["notes"], "roof 1v3");
+    assert_eq!(clip["people"], serde_json::json!(["riley", "Sam"]));
+
+    // Renaming riley onto Sam conflicts; merging works.
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            &format!("/api/people/{riley}"),
+            serde_json::json!({ "name": "sam" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let merged = json(
+        send(
+            &s,
+            post(
+                &format!("/api/people/{riley}/merge"),
+                serde_json::json!({ "into": sam }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(merged["aliases"], serde_json::json!(["riley"]));
+    let res = send(
+        &s,
+        request("PATCH", "/api/clips/99", serde_json::json!({ "name": "x" })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let res = send(
+        &s,
+        request("PATCH", "/api/clips/1", serde_json::json!({ "name": "  " })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = send(&s, get("/api/clips?people=abc")).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}

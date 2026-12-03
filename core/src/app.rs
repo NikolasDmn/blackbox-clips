@@ -78,6 +78,12 @@ impl Core {
         f(&conn)
     }
 
+    /// Like [`Core::db`] for callers with their own error type.
+    pub fn with_db<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        f(&conn)
+    }
+
     pub fn emit(&self, event: Event) {
         let _ = self.events.send(event);
     }
