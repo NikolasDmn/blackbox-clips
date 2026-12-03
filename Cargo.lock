@@ -204,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-core"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "axum",
  "blake3",
@@ -228,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-desktop"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "blackbox-core",
  "rfd",
@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "blackbox-server"
-version = "0.0.1"
+version = "0.5.0"
 dependencies = [
  "blackbox-core",
  "tokio",
