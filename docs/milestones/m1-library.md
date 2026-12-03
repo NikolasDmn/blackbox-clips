@@ -17,7 +17,7 @@ The M0 sync spike is still available at `#/spike` when the app finds a `fixtures
 
 ## How to test (Linux)
 
-ffmpeg and ffprobe must be on your PATH (`sudo pacman -S ffmpeg` on Arch). Bundling them is part of M5.
+The test bundles include ffmpeg and ffprobe (a GPL build from BtbN/FFmpeg-Builds, licence in `FFMPEG-LICENSE.txt`), and the app uses the copies next to its executable before any on PATH. Picking the build and licence we ship for real stays an M5 task.
 
 1. Download `blackbox-clips-m1-linux` from the CI run, then unpack it.
 2. Run `./blackbox-clips`. To keep test data separate, use `./blackbox-clips --library ~/bbc-test`.

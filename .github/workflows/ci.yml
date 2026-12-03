@@ -84,6 +84,21 @@ jobs:
         run: |
           cp target/release/blackbox-clips.exe dist/blackbox-clips/
           cp docs/milestones/*.md dist/blackbox-clips/
+      - name: Bundle ffmpeg
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ff && cd ff
+          # Newest numbered release build (not master), GPL so x264 is in.
+          gh release download latest -R BtbN/FFmpeg-Builds -p 'ffmpeg-n*-latest-win64-gpl-[0-9]*.zip' -p checksums.sha256
+          sha256sum --ignore-missing -c checksums.sha256
+          zip=$(ls ffmpeg-n*.zip | sort -V | tail -1)
+          echo "using $zip"
+          unzip -q "$zip"
+          dir=${zip%.zip}
+          cp "$dir/bin/ffmpeg.exe" "$dir/bin/ffprobe.exe" ../dist/blackbox-clips/
+          cp "$dir/LICENSE.txt" ../dist/blackbox-clips/FFMPEG-LICENSE.txt
       - uses: actions/upload-artifact@v4
         with:
           name: blackbox-clips-windows
@@ -120,7 +135,21 @@ jobs:
           cp target/release/blackbox-clips target/release/blackbox-server dist/blackbox-clips/
           cp -r ui/dist dist/blackbox-clips/ui
           cp docs/milestones/*.md dist/blackbox-clips/
-          tar -C dist -czf blackbox-clips-linux.tar.gz blackbox-clips
+      - name: Bundle ffmpeg
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ff && cd ff
+          gh release download latest -R BtbN/FFmpeg-Builds -p 'ffmpeg-n*-latest-linux64-gpl-[0-9]*.tar.xz' -p checksums.sha256
+          sha256sum --ignore-missing -c checksums.sha256
+          tarball=$(ls ffmpeg-n*.tar.xz | sort -V | tail -1)
+          echo "using $tarball"
+          tar xf "$tarball"
+          dir=${tarball%.tar.xz}
+          cp "$dir/bin/ffmpeg" "$dir/bin/ffprobe" ../dist/blackbox-clips/
+          cp "$dir/LICENSE.txt" ../dist/blackbox-clips/FFMPEG-LICENSE.txt
+      - name: Pack
+        run: tar -C dist -czf blackbox-clips-linux.tar.gz blackbox-clips
       - uses: actions/upload-artifact@v4
         with:
           name: blackbox-clips-linux
