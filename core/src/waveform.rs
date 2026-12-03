@@ -31,8 +31,10 @@ pub fn peak_rate(duration_s: f64) -> f64 {
 /// Reduce signed 16-bit little-endian mono PCM to peaks, scaled to 0..=255.
 pub fn peaks(pcm: &[u8], sample_rate: u32, per_second: f64) -> Vec<u8> {
     let per_bucket = ((sample_rate as f64 / per_second).round() as usize).max(1);
-    pcm.chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]).unsigned_abs())
+    let (samples, _) = pcm.as_chunks::<2>();
+    samples
+        .iter()
+        .map(|b| i16::from_le_bytes(*b).unsigned_abs())
         .collect::<Vec<u16>>()
         .chunks(per_bucket)
         .map(|c| {
