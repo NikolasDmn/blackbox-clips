@@ -29,6 +29,7 @@ jobs:
         working-directory: ui
         run: |
           npm ci
+          npm run format:check
           npm run check
           npm test
           npm run build
@@ -77,16 +78,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
-          path: dist/blackbox-clips-m0/fixtures
+          path: dist/blackbox-clips/fixtures
       - name: Assemble
         shell: bash
         run: |
-          cp target/release/blackbox-clips.exe dist/blackbox-clips-m0/
-          cp docs/milestones/m0-spike.md dist/blackbox-clips-m0/HOW-TO-TEST.md
+          cp target/release/blackbox-clips.exe dist/blackbox-clips/
+          cp docs/milestones/*.md dist/blackbox-clips/
       - uses: actions/upload-artifact@v4
         with:
-          name: blackbox-clips-m0-windows
-          path: dist/blackbox-clips-m0
+          name: blackbox-clips-windows
+          path: dist/blackbox-clips
           retention-days: 30
 
   linux:
@@ -113,15 +114,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: fixtures
-          path: dist/blackbox-clips-m0/fixtures
+          path: dist/blackbox-clips/fixtures
       - name: Assemble
         run: |
-          cp target/release/blackbox-clips target/release/blackbox-server dist/blackbox-clips-m0/
-          cp -r ui/dist dist/blackbox-clips-m0/ui
-          cp docs/milestones/m0-spike.md dist/blackbox-clips-m0/HOW-TO-TEST.md
-          tar -C dist -czf blackbox-clips-m0-linux.tar.gz blackbox-clips-m0
+          cp target/release/blackbox-clips target/release/blackbox-server dist/blackbox-clips/
+          cp -r ui/dist dist/blackbox-clips/ui
+          cp docs/milestones/*.md dist/blackbox-clips/
+          tar -C dist -czf blackbox-clips-linux.tar.gz blackbox-clips
       - uses: actions/upload-artifact@v4
         with:
-          name: blackbox-clips-m0-linux
-          path: blackbox-clips-m0-linux.tar.gz
+          name: blackbox-clips-linux
+          path: blackbox-clips-linux.tar.gz
           retention-days: 30
