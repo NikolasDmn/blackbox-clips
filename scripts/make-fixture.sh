@@ -44,7 +44,7 @@ done
 "$ff" -hide_banner -loglevel error -y "${inputs[@]}" \
   -filter_complex "[0:v]${flash},${clock},${frame}[v]" \
   "${maps[@]}" \
-  -c:v libx264 -preset veryfast -crf 23 -g $(( fps * 2 )) -pix_fmt yuv420p \
+  -c:v libx264 -preset veryfast -crf "${CRF:-28}" -g $(( fps * 2 )) -pix_fmt yuv420p \
   -c:a aac -b:a 128k "${meta[@]}" \
   "$out/source.mkv"
 

@@ -1,0 +1,98 @@
+:root {
+  --bg: #0e0f11;
+  --panel: #141517;
+  --raised: #1c1d1f;
+  --line: #27282a;
+  --line-strong: #2f3033;
+  --text: #e6e7ea;
+  --muted: #8a8f99;
+  --accent: #6fd3b4;
+  --accent-ink: #0b0c0d;
+  --warn: #d9b45f;
+  --bad: #e58bb8;
+  --radius: 3px;
+  --sans: 'Inter', system-ui, sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+button,
+select,
+input {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 4px 12px;
+  cursor: pointer;
+}
+button:hover {
+  border-color: var(--muted);
+}
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+button.on {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+select,
+input[type='number'] {
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  padding: 3px 6px;
+}
+
+input[type='range'] {
+  accent-color: var(--accent);
+}
+
+.mono {
+  font-family: var(--mono);
+}
+
+/* A panel with its title set into the top border. */
+.panel {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  padding: 16px 12px 12px;
+}
+.panel > .title {
+  position: absolute;
+  top: -9px;
+  left: 12px;
+  padding: 0 6px;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
