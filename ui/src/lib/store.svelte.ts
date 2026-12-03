@@ -4,13 +4,17 @@
 import {
   api,
   subscribe,
+  noFilter,
+  type ClipFilter,
   type ClipSort,
   type ClipSummary,
   type Game,
   type InboxEntry,
   type Job,
   type LibraryInfo,
+  type Person,
   type Source,
+  type Tag,
 } from './api';
 
 class Store {
@@ -21,9 +25,11 @@ class Store {
   sources = $state<Source[]>([]);
   inbox = $state<InboxEntry[]>([]);
   jobs = $state<Job[]>([]);
+  people = $state<Person[]>([]);
+  tags = $state<Tag[]>([]);
   error = $state('');
 
-  gameFilter = $state<number | null>(null);
+  filter = $state<ClipFilter>(noFilter());
   sort = $state<ClipSort>('added');
   selected = $state<number | null>(null);
 
@@ -72,14 +78,28 @@ class Store {
 
   refreshLibrary(): Promise<void> {
     return this.guard(async () => {
-      const [library, games, clips] = await Promise.all([
+      const [library, games, people, tags, clips] = await Promise.all([
         api.library(),
         api.games(),
-        api.clips(this.gameFilter, this.sort),
+        api.people(),
+        api.tags(),
+        api.clips(this.filter, this.sort),
       ]);
       this.library = library;
       this.games = games;
-      this.clips = clips;
+      this.people = people;
+      this.tags = tags;
+      // Drop filters on people, tags or games that no longer exist.
+      const f = this.filter;
+      const people_ = f.people.filter((id) => people.some((p) => p.id === id));
+      const tags_ = f.tags.filter((id) => tags.some((t) => t.id === id));
+      const game = f.game !== null && games.some((g) => g.id === f.game) ? f.game : null;
+      if (people_.length !== f.people.length || tags_.length !== f.tags.length || game !== f.game) {
+        this.filter = { ...f, people: people_, tags: tags_, game };
+        this.clips = await api.clips(this.filter, this.sort);
+      } else {
+        this.clips = clips;
+      }
       this.clipsLoaded = true;
     });
   }
@@ -98,14 +118,36 @@ class Store {
     });
   }
 
+  private clipsSeq = 0;
+
+  /** Refetch only the grid, dropping answers to older queries. */
+  async refreshClips(): Promise<void> {
+    const seq = ++this.clipsSeq;
+    await this.guard(async () => {
+      const clips = await api.clips(this.filter, this.sort);
+      if (seq === this.clipsSeq) this.clips = clips;
+    });
+  }
+
+  setFilter(patch: Partial<ClipFilter>): void {
+    this.filter = { ...this.filter, ...patch };
+    void this.refreshClips();
+  }
+
+  /** Show everything, or one game. Clears the other filters. */
   setGame(id: number | null): void {
-    this.gameFilter = id;
-    void this.refreshLibrary();
+    this.filter = { ...noFilter(), game: id };
+    void this.refreshClips();
+  }
+
+  toggle(kind: 'people' | 'tags', id: number): void {
+    const list = this.filter[kind];
+    this.setFilter({ [kind]: list.includes(id) ? list.filter((x) => x !== id) : [...list, id] });
   }
 
   setSort(sort: ClipSort): void {
     this.sort = sort;
-    void this.refreshLibrary();
+    void this.refreshClips();
   }
 }
 

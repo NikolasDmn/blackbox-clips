@@ -1,14 +1,40 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
   import { bytes, channels, codec, date, duration } from '../lib/format';
+  import ClipEditor from '../lib/ClipEditor.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
 
   let detail = $state<ClipDetail | null>(null);
   let reported = false;
 
-  const current = $derived(store.games.find((g) => g.id === store.gameFilter));
+  const f = $derived(store.filter);
+  const current = $derived(store.games.find((g) => g.id === f.game));
   const total = $derived(store.games.reduce((n, g) => n + g.count, 0));
+  const allClips = $derived(f.game === null && !f.favourite && !f.people.length && !f.tags.length);
+  const title = $derived(f.favourite ? 'Favourites' : (current?.name ?? 'All clips'));
+  const filtered = $derived(f.people.length > 0 || f.tags.length > 0 || f.q.trim() !== '');
+  const personName = (id: number) => store.people.find((p) => p.id === id)?.name ?? '?';
+  const tagName = (id: number) => store.tags.find((t) => t.id === id)?.name ?? '?';
+
+  // Search as you type, without a request per key.
+  let search = $state(store.filter.q);
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  let searchBox = $state<HTMLInputElement>();
+  function onSearch() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => store.setFilter({ q: search }), 200);
+  }
+  function clearFilters() {
+    search = '';
+    store.setFilter({ q: '', people: [], tags: [] });
+  }
+  function focusSearch(e: KeyboardEvent) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      searchBox?.focus();
+    }
+  }
 
   // Launch timing: first time the grid has real data on screen.
   $effect(() => {
@@ -52,6 +78,8 @@
   ];
 </script>
 
+<svelte:window onkeydown={focusSearch} />
+
 <div class="app">
   <Header />
 
@@ -60,8 +88,15 @@
       <span class="title">Library</span>
       <div class="scroll col">
         <div class="group">
-          <button class="item" class:active={store.gameFilter === null} onclick={() => store.setGame(null)}>
+          <button class="item" class:active={allClips} onclick={() => store.setGame(null)}>
             <span>All clips</span><span class="mono count">{total}</span>
+          </button>
+          <button
+            class="item"
+            class:active={f.favourite}
+            onclick={() => store.setFilter({ favourite: !f.favourite, game: null })}
+          >
+            <span>Favourites</span>
           </button>
           <a class="item" href="#/inbox">
             <span>Inbox</span><span class="mono count">{store.newCount}</span>
@@ -70,7 +105,7 @@
         <div class="group">
           <div class="heading">Games</div>
           {#each store.games as g (g.id)}
-            <button class="item game" class:active={store.gameFilter === g.id} onclick={() => store.setGame(g.id)}>
+            <button class="item game" class:active={f.game === g.id} onclick={() => store.setGame(g.id)}>
               <span class="tile">{initials(g.name)}</span>
               <span class="gname">{g.name}</span>
               <span class="mono count">{g.count}</span>
@@ -79,12 +114,42 @@
             <p class="hint">Games appear here after the first import.</p>
           {/each}
         </div>
+        <div class="group">
+          <div class="heading row">People <a class="manage" href="#/organize">Manage</a></div>
+          {#each store.people as p (p.id)}
+            <button class="item" class:active={f.people.includes(p.id)} onclick={() => store.toggle('people', p.id)}>
+              <span class="gname">{p.name}</span><span class="mono count">{p.count}</span>
+            </button>
+          {:else}
+            <p class="hint">Add people to a clip in its details.</p>
+          {/each}
+        </div>
+        <div class="group">
+          <div class="heading row">Tags <a class="manage" href="#/organize">Manage</a></div>
+          {#each store.tags as t (t.id)}
+            <button class="item" class:active={f.tags.includes(t.id)} onclick={() => store.toggle('tags', t.id)}>
+              <span class="gname">{t.name}</span><span class="mono count">{t.count}</span>
+            </button>
+          {:else}
+            <p class="hint">No tags yet.</p>
+          {/each}
+        </div>
       </div>
     </nav>
 
     <main>
       <div class="toolbar">
-        <h1>{current?.name ?? 'All clips'}</h1>
+        <h1>{title}</h1>
+        <div class="search">
+          <input
+            type="search"
+            bind:this={searchBox}
+            bind:value={search}
+            oninput={onSearch}
+            placeholder="Search clips, people, tags"
+            aria-label="Search clips"
+          />
+        </div>
         <div class="grow"></div>
         <span class="muted">{store.clips.length} clip{store.clips.length === 1 ? '' : 's'}</span>
         <label class="sort">
@@ -97,11 +162,28 @@
         </label>
       </div>
 
+      {#if f.people.length || f.tags.length}
+        <div class="filters">
+          {#each f.people as id (id)}
+            <button class="chip" onclick={() => store.toggle('people', id)}>{personName(id)} <span>×</span></button>
+          {/each}
+          {#each f.tags as id (id)}
+            <button class="chip" onclick={() => store.toggle('tags', id)}>#{tagName(id)} <span>×</span></button>
+          {/each}
+          <button class="link" onclick={clearFilters}>Clear</button>
+        </div>
+      {/if}
+
       {#if store.error}
         <div class="error mono">{store.error}</div>
       {/if}
 
-      {#if store.clipsLoaded && store.clips.length === 0}
+      {#if store.clipsLoaded && store.clips.length === 0 && (filtered || f.favourite || f.game !== null)}
+        <div class="empty">
+          <p>No clips match.</p>
+          {#if filtered}<button class="link" onclick={clearFilters}>Clear search and filters</button>{/if}
+        </div>
+      {:else if store.clipsLoaded && store.clips.length === 0}
         <div class="empty">
           <p>No clips yet.</p>
           <p class="muted">Add the folders your recorder saves to, then import clips from the inbox.</p>
@@ -123,8 +205,13 @@
                 {/if}
                 <span class="badge dur mono">{duration(c.durationMs)}</span>
               </div>
-              <div class="cname">{c.name}</div>
+              <div class="cname">
+                {#if c.favourite}<span class="star">★</span>{/if}{c.name}
+              </div>
               <div class="meta">{c.game} · {date(c.recordedAt ?? c.addedAt)}</div>
+              {#if c.people.length || c.tags.length}
+                <div class="meta">{[...c.people, ...c.tags.map((t) => `#${t}`)].join(' · ')}</div>
+              {/if}
             </button>
           {/each}
         </div>
@@ -138,10 +225,8 @@
           <div class="big-poster">
             <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
           </div>
-          <div>
-            <div class="dname">{detail.name}</div>
-            <div class="muted small">{detail.game} · {date(detail.recordedAt ?? detail.addedAt)}</div>
-          </div>
+          <ClipEditor clip={detail} />
+          <div class="muted small">Recorded {date(detail.recordedAt ?? detail.addedAt)}</div>
           <div class="mono tech">
             {detail.width}×{detail.height} · {detail.fps ? Math.round(detail.fps) : '–'} fps · {codec(
               detail.videoCodec,
@@ -258,6 +343,68 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .heading.row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+  .manage {
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 400;
+    letter-spacing: 0;
+    text-transform: none;
+    text-decoration: none;
+  }
+  .manage:hover {
+    color: var(--text);
+  }
+  .search {
+    margin-left: 8px;
+    width: min(320px, 40%);
+  }
+  .search input {
+    width: 100%;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 5px 10px;
+    font-size: 13px;
+  }
+  .search input:focus {
+    outline: 0;
+    border-color: var(--accent);
+  }
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .chip {
+    padding: 2px 8px;
+    font-size: 13px;
+    border-color: var(--accent);
+    color: #b9ecda;
+  }
+  .chip span {
+    color: var(--muted);
+    margin-left: 4px;
+  }
+  .link {
+    border: 0;
+    background: none;
+    color: var(--muted);
+    font-size: 13px;
+    padding: 2px 4px;
+  }
+  .link:hover {
+    color: var(--text);
+  }
+  .star {
+    color: var(--accent);
+    margin-right: 5px;
   }
   .count {
     color: var(--muted);
@@ -396,11 +543,6 @@
     border-radius: var(--radius);
     background: #17181a;
     overflow: hidden;
-  }
-  .dname {
-    font-size: 18px;
-    font-weight: 700;
-    word-break: break-word;
   }
   .tech {
     color: var(--muted);
