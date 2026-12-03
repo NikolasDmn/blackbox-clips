@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import Library from './views/Library.svelte';
   import Inbox from './views/Inbox.svelte';
+  import Organize from './views/Organize.svelte';
   import SyncSpike from './spike/SyncSpike.svelte';
   import { store } from './lib/store.svelte';
 
@@ -25,6 +26,8 @@
   <SyncSpike />
 {:else if current === 'inbox'}
   <Inbox />
+{:else if current === 'organize'}
+  <Organize />
 {:else}
   <Library />
 {/if}

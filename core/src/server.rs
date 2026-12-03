@@ -10,7 +10,7 @@ use axum::{
         sse::{Event as SseEvent, KeepAlive, Sse},
         IntoResponse, Response,
     },
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use futures_util::{Stream, StreamExt};
@@ -23,6 +23,7 @@ use tower_http::{
 };
 
 use crate::app::{Core, Event};
+use crate::organize::{self, ClipFilter, ClipPatch, OrgError};
 use crate::{inbox, jobs, token};
 
 pub const TOKEN_HEADER: &str = "x-blackbox-token";
@@ -71,7 +72,18 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/library", get(library_info))
         .route("/api/games", get(games))
         .route("/api/clips", get(clips))
-        .route("/api/clips/{id}", get(clip))
+        .route("/api/clips/{id}", get(clip).patch(update_clip))
+        .route("/api/clips/{id}/people", put(set_clip_people))
+        .route("/api/clips/{id}/tags", put(set_clip_tags))
+        .route("/api/people", get(people).post(create_person))
+        .route(
+            "/api/people/{id}",
+            patch(update_person).delete(delete_person),
+        )
+        .route("/api/people/{id}/merge", post(merge_person))
+        .route("/api/tags", get(tags).post(create_tag))
+        .route("/api/tags/{id}", patch(rename_tag).delete(delete_tag))
+        .route("/api/tags/{id}/merge", post(merge_tag))
         .route("/api/sources", get(sources).post(add_source))
         .route("/api/sources/pick", post(pick_source))
         .route("/api/sources/{id}", delete(remove_source))
@@ -101,6 +113,7 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
             Method::GET,
             Method::HEAD,
             Method::POST,
+            Method::PUT,
             Method::PATCH,
             Method::DELETE,
         ])
@@ -157,6 +170,18 @@ impl IntoResponse for ApiError {
 impl From<rusqlite::Error> for ApiError {
     fn from(e: rusqlite::Error) -> Self {
         ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+impl From<OrgError> for ApiError {
+    fn from(e: OrgError) -> Self {
+        let status = match e {
+            OrgError::NotFound => StatusCode::NOT_FOUND,
+            OrgError::Invalid(_) => StatusCode::BAD_REQUEST,
+            OrgError::Conflict(_) => StatusCode::CONFLICT,
+            OrgError::Db(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        ApiError(status, e.to_string())
     }
 }
 
@@ -268,11 +293,19 @@ pub struct ClipSummary {
     favourite: bool,
     size_bytes: Option<i64>,
     cache_ready: bool,
+    people: Vec<String>,
+    tags: Vec<String>,
 }
 
-const CLIP_COLUMNS: &str =
-    "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
-    c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready";
+fn clip_columns() -> String {
+    format!(
+        "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
+        c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready,
+        {}, {}",
+        organize::CLIP_PEOPLE_SQL,
+        organize::CLIP_TAGS_SQL
+    )
+}
 
 fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
     Ok(ClipSummary {
@@ -290,6 +323,8 @@ fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
         favourite: r.get::<_, i64>(11)? != 0,
         size_bytes: r.get(12)?,
         cache_ready: r.get::<_, i64>(13)? != 0,
+        people: organize::parse_names(r.get(14)?),
+        tags: organize::parse_names(r.get(15)?),
     })
 }
 
@@ -297,6 +332,21 @@ fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
 struct ClipQuery {
     game: Option<i64>,
     sort: Option<String>,
+    /// Free-text search.
+    q: Option<String>,
+    /// Comma-separated person ids; a clip must have all of them.
+    people: Option<String>,
+    /// Comma-separated tag ids; a clip must have all of them.
+    tags: Option<String>,
+    favourite: Option<bool>,
+}
+
+fn id_list(raw: Option<&str>) -> Result<Vec<i64>, ApiError> {
+    raw.unwrap_or("")
+        .split(',')
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().parse().map_err(|_| bad(format!("bad id {s:?}"))))
+        .collect()
 }
 
 async fn clips(
@@ -308,12 +358,22 @@ async fn clips(
         Some("name") => "c.name collate nocase",
         _ => "c.added_at desc, c.id desc",
     };
+    let filter = ClipFilter {
+        game: q.game,
+        people: id_list(q.people.as_deref())?,
+        tags: id_list(q.tags.as_deref())?,
+        favourite: q.favourite.unwrap_or(false),
+        text: q.q,
+    };
+    let (cond, vals) = organize::filter_sql(&filter);
     let sql = format!(
-        "select {CLIP_COLUMNS} from clip c join game g on g.id = c.game_id
-         where (?1 is null or c.game_id = ?1) order by {order}"
+        "select {} from clip c join game g on g.id = c.game_id where {cond} order by {order}",
+        clip_columns()
     );
     Ok(Json(core.db(|c| {
-        c.prepare(&sql)?.query_map([q.game], clip_row)?.collect()
+        c.prepare(&sql)?
+            .query_map(rusqlite::params_from_iter(vals), clip_row)?
+            .collect()
     })?))
 }
 
@@ -345,11 +405,12 @@ async fn clip(
 ) -> Result<Json<ClipDetail>, ApiError> {
     let detail = core.db(|c| {
         let sql = format!(
-            "select {CLIP_COLUMNS}, c.notes, c.container, c.file_path from clip c
-             join game g on g.id = c.game_id where c.id = ?1"
+            "select {}, c.notes, c.container, c.file_path from clip c
+             join game g on g.id = c.game_id where c.id = ?1",
+            clip_columns()
         );
         let Some((summary, notes, container, file_path)) = c
-            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(14)?, r.get::<_, Option<String>>(15)?, r.get::<_, String>(16)?)))
+            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(16)?, r.get::<_, Option<String>>(17)?, r.get::<_, String>(18)?)))
             .optional()?
         else {
             return Ok(None);
@@ -378,6 +439,157 @@ async fn clip(
     detail
         .map(Json)
         .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipPatchBody {
+    name: Option<String>,
+    notes: Option<String>,
+    favourite: Option<bool>,
+    game: Option<String>,
+}
+
+/// Run an edit, then tell the UI the library changed.
+fn edit<T>(
+    core: &Core,
+    f: impl FnOnce(&rusqlite::Connection) -> organize::OrgResult<T>,
+) -> Result<T, ApiError> {
+    let out = core.with_db(f)?;
+    core.emit(Event::Library);
+    Ok(out)
+}
+
+async fn update_clip(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<ClipPatchBody>,
+) -> ApiResult<serde_json::Value> {
+    let patch = ClipPatch {
+        name: b.name,
+        notes: b.notes,
+        favourite: b.favourite,
+        game: b.game,
+    };
+    edit(&core, |c| organize::update_clip(c, id, &patch))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct Names {
+    names: Vec<String>,
+}
+
+async fn set_clip_people(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<Names>,
+) -> ApiResult<serde_json::Value> {
+    edit(&core, |c| organize::set_clip_people(c, id, &b.names))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn set_clip_tags(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<Names>,
+) -> ApiResult<serde_json::Value> {
+    edit(&core, |c| organize::set_clip_tags(c, id, &b.names))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn people(State(core): State<AppState>) -> ApiResult<Vec<organize::Person>> {
+    Ok(Json(core.with_db(organize::people)?))
+}
+
+#[derive(Deserialize)]
+struct PersonBody {
+    name: Option<String>,
+    aliases: Option<Vec<String>>,
+}
+
+async fn create_person(
+    State(core): State<AppState>,
+    Json(b): Json<PersonBody>,
+) -> ApiResult<organize::Person> {
+    let name = b.name.ok_or_else(|| bad("name is required"))?;
+    let aliases = b.aliases.unwrap_or_default();
+    Ok(Json(edit(&core, |c| {
+        organize::create_person(c, &name, &aliases)
+    })?))
+}
+
+async fn update_person(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<PersonBody>,
+) -> ApiResult<organize::Person> {
+    Ok(Json(edit(&core, |c| {
+        organize::update_person(c, id, b.name.as_deref(), b.aliases.as_deref())
+    })?))
+}
+
+async fn delete_person(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    edit(&core, |c| organize::delete_person(c, id))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MergeBody {
+    into: i64,
+}
+
+async fn merge_person(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<MergeBody>,
+) -> ApiResult<organize::Person> {
+    Ok(Json(edit(&core, |c| {
+        organize::merge_person(c, id, b.into)
+    })?))
+}
+
+async fn tags(State(core): State<AppState>) -> ApiResult<Vec<organize::Tag>> {
+    Ok(Json(core.with_db(organize::tags)?))
+}
+
+#[derive(Deserialize)]
+struct TagBody {
+    name: String,
+}
+
+async fn create_tag(
+    State(core): State<AppState>,
+    Json(b): Json<TagBody>,
+) -> ApiResult<organize::Tag> {
+    Ok(Json(edit(&core, |c| organize::create_tag(c, &b.name))?))
+}
+
+async fn rename_tag(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<TagBody>,
+) -> ApiResult<organize::Tag> {
+    Ok(Json(edit(&core, |c| organize::rename_tag(c, id, &b.name))?))
+}
+
+async fn delete_tag(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    edit(&core, |c| organize::delete_tag(c, id))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn merge_tag(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<MergeBody>,
+) -> ApiResult<organize::Tag> {
+    Ok(Json(edit(&core, |c| organize::merge_tag(c, id, b.into))?))
 }
 
 #[derive(Serialize)]

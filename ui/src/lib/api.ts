@@ -119,6 +119,8 @@ export interface ClipSummary {
   favourite: boolean;
   sizeBytes: number | null;
   cacheReady: boolean;
+  people: string[];
+  tags: string[];
 }
 
 export interface Track {
@@ -167,13 +169,65 @@ export interface Job {
 
 export type ClipSort = 'added' | 'recorded' | 'name';
 
+export interface ClipFilter {
+  game: number | null;
+  people: number[];
+  tags: number[];
+  favourite: boolean;
+  q: string;
+}
+
+export const noFilter = (): ClipFilter => ({ game: null, people: [], tags: [], favourite: false, q: '' });
+
+export function clipQuery(f: ClipFilter, sort: ClipSort): string {
+  const p = new URLSearchParams({ sort });
+  if (f.game !== null) p.set('game', String(f.game));
+  if (f.people.length) p.set('people', f.people.join(','));
+  if (f.tags.length) p.set('tags', f.tags.join(','));
+  if (f.favourite) p.set('favourite', 'true');
+  if (f.q.trim()) p.set('q', f.q.trim());
+  return p.toString();
+}
+
+export interface ClipPatch {
+  name?: string;
+  notes?: string;
+  favourite?: boolean;
+  game?: string;
+}
+
+export interface Person {
+  id: number;
+  name: string;
+  aliases: string[];
+  count: number;
+}
+
+export interface Tag {
+  id: number;
+  name: string;
+  count: number;
+}
+
 export const api = {
   fixtures: () => getJson<Fixture[]>('/api/fixtures'),
   library: () => getJson<LibraryInfo>('/api/library'),
   games: () => getJson<Game[]>('/api/games'),
-  clips: (game: number | null, sort: ClipSort) =>
-    getJson<ClipSummary[]>(`/api/clips?sort=${sort}${game === null ? '' : `&game=${game}`}`),
+  clips: (filter: ClipFilter, sort: ClipSort) => getJson<ClipSummary[]>(`/api/clips?${clipQuery(filter, sort)}`),
   clip: (id: number) => getJson<ClipDetail>(`/api/clips/${id}`),
+  updateClip: (id: number, patch: ClipPatch) => request<unknown>('PATCH', `/api/clips/${id}`, patch),
+  setClipPeople: (id: number, names: string[]) => request<unknown>('PUT', `/api/clips/${id}/people`, { names }),
+  setClipTags: (id: number, names: string[]) => request<unknown>('PUT', `/api/clips/${id}/tags`, { names }),
+  people: () => getJson<Person[]>('/api/people'),
+  createPerson: (name: string, aliases: string[] = []) => request<Person>('POST', '/api/people', { name, aliases }),
+  updatePerson: (id: number, patch: { name?: string; aliases?: string[] }) =>
+    request<Person>('PATCH', `/api/people/${id}`, patch),
+  deletePerson: (id: number) => request<unknown>('DELETE', `/api/people/${id}`),
+  mergePerson: (id: number, into: number) => request<Person>('POST', `/api/people/${id}/merge`, { into }),
+  tags: () => getJson<Tag[]>('/api/tags'),
+  renameTag: (id: number, name: string) => request<Tag>('PATCH', `/api/tags/${id}`, { name }),
+  deleteTag: (id: number) => request<unknown>('DELETE', `/api/tags/${id}`),
+  mergeTag: (id: number, into: number) => request<Tag>('POST', `/api/tags/${id}/merge`, { into }),
   sources: () => getJson<Source[]>('/api/sources'),
   addSource: (path: string) => request<unknown>('POST', '/api/sources', { path }),
   pickSource: () => request<{ added: boolean }>('POST', '/api/sources/pick', {}),
