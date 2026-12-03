@@ -14,6 +14,8 @@
   let error = $state('');
   let loading = $state(false);
   let loadMs = $state<number | null>(null);
+  /** What is actually loaded, which can differ from the menus while loading. */
+  let loaded = $state<{ fixture: Fixture; mode: BackendName } | null>(null);
 
   let video: HTMLVideoElement;
   let player = $state<MultiTrackPlayer | null>(null);
@@ -70,12 +72,14 @@
     error = '';
     loading = true;
     loadMs = null;
+    loaded = null;
     try {
       video.src = mediaUrl(`${fixture.name}/proxy.mp4`);
       const urls = Array.from({ length: fixture.tracks }, (_, i) => mediaUrl(`${fixture.name}/a${i}.m4a`));
       const p = new MultiTrackPlayer(video, createBackend(mode), { avOffsetMs });
       loadMs = await p.load(urls);
       player = p;
+      loaded = { fixture, mode };
       tracks = p.tracks.map((t) => ({ ...t }));
       levels = tracks.map(() => 0);
     } catch (e) {
@@ -137,9 +141,9 @@
     return JSON.stringify(
       {
         userAgent: navigator.userAgent,
-        fixture: fixture,
+        fixture: loaded?.fixture,
         video: { width: video.videoWidth, height: video.videoHeight, duration: video.duration },
-        backend: mode,
+        backend: loaded?.mode,
         loadMs: loadMs && Math.round(loadMs),
         outputLatencyMs: Math.round(latencyMs),
         avOffsetMs,
@@ -192,7 +196,7 @@
     <div class="grow"></div>
     <label>
       <span class="muted">clip</span>
-      <select bind:value={fixtureName} disabled={loading}>
+      <select bind:value={fixtureName} onchange={load} disabled={loading}>
         {#each fixtures as f (f.name)}
           <option value={f.name}>{f.name}</option>
         {/each}
@@ -200,12 +204,12 @@
     </label>
     <label>
       <span class="muted">audio</span>
-      <select bind:value={mode} disabled={loading}>
+      <select bind:value={mode} onchange={load} disabled={loading}>
         <option value="buffer">AudioBuffer</option>
         <option value="element">Media element</option>
       </select>
     </label>
-    <button onclick={load} disabled={loading || !fixture}>{loading ? 'Loading…' : 'Load'}</button>
+    <button onclick={load} disabled={loading || !fixture}>{loading ? 'Loading…' : 'Reload'}</button>
   </header>
 
   {#if error}
@@ -282,7 +286,8 @@
       <div class="panel">
         <span class="title">Sync</span>
         <dl class="mono">
-          <dt>backend</dt><dd>{mode}</dd>
+          <dt>clip</dt><dd>{loaded?.fixture.name ?? '–'}</dd>
+          <dt>backend</dt><dd>{loaded?.mode ?? '–'}</dd>
           <dt>audio load</dt><dd>{loadMs === null ? '–' : `${Math.round(loadMs)} ms`}</dd>
           <dt>output latency</dt><dd>{latencyMs.toFixed(1)} ms</dd>
           <dt>threshold</dt><dd>{player?.driftThresholdMs ?? 40} ms</dd>

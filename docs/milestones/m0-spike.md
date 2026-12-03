@@ -18,7 +18,7 @@ The page has two audio backends:
 ## How to test on Windows
 
 1. Download `blackbox-clips-m0-windows` from the CI run, unzip it, and run `blackbox-clips.exe`. It is unsigned, so SmartScreen may warn: choose More info, then Run anyway.
-2. Pick a clip and an audio mode at the top, then press Load. Note the "audio load" time.
+2. Pick a clip and an audio mode at the top. It loads as soon as you pick. Check that the Sync panel names the clip and mode you expect, and note the "audio load" time.
 3. Press Play and listen with headphones. On each flash all tracks should sound as one click. Two clicks close together (a flam) mean the tracks drifted apart.
 4. Try mute (M), solo (S) and the volume sliders on each track. Seek with the bar and change the rate.
 5. If the beep sounds early or late against the flash, try values in "A/V offset" and note the one that looks right.
