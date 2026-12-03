@@ -19,6 +19,7 @@ pub enum Event {
     Jobs,
     Inbox,
     Library,
+    Settings,
 }
 
 pub type FolderPicker = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
@@ -58,6 +59,8 @@ impl Core {
                 let _ = std::fs::remove_file(e.path());
             }
         }
+        // A user-chosen ffmpeg folder wins over the bundled tools.
+        let tools = crate::settings::tools_override(&crate::settings::load(&conn)).unwrap_or(tools);
         let (events, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
             library,
@@ -91,6 +94,7 @@ impl Core {
     /// Start the job workers and the source folder watcher.
     pub fn start(self: &Arc<Self>, workers: usize) {
         crate::jobs::backfill_waveforms(self);
+        crate::bake::purge_baked(self);
         for _ in 0..workers.max(1) {
             let core = self.clone();
             tokio::spawn(async move { crate::jobs::worker(core).await });

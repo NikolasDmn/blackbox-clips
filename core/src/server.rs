@@ -25,7 +25,7 @@ use tower_http::{
 use crate::app::{Core, Event};
 use crate::edit;
 use crate::organize::{self, ClipFilter, ClipPatch, OrgError};
-use crate::{inbox, jobs, token};
+use crate::{bake, inbox, jobs, settings, token};
 
 pub const TOKEN_HEADER: &str = "x-blackbox-token";
 
@@ -73,7 +73,13 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/library", get(library_info))
         .route("/api/games", get(games))
         .route("/api/clips", get(clips))
-        .route("/api/clips/{id}", get(clip).patch(update_clip))
+        .route(
+            "/api/clips/{id}",
+            get(clip).patch(update_clip).delete(delete_clip),
+        )
+        .route("/api/clips/{id}/bake/preview", post(bake_preview))
+        .route("/api/clips/{id}/bake", post(start_bake))
+        .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/clips/{id}/people", put(set_clip_people))
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
@@ -840,8 +846,12 @@ async fn rescan(State(core): State<AppState>) -> Json<serde_json::Value> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ImportRequest {
     paths: Vec<String>,
+    /// Move each original to the system trash once its copy is verified.
+    #[serde(default)]
+    delete_originals: bool,
 }
 
 /// Queue imports for inbox files. Only paths currently listed as new are
@@ -864,12 +874,63 @@ async fn import(
             &jobs::JobKind::Import {
                 path: entry.path.clone(),
                 game: entry.game.clone(),
+                delete_original: req.delete_originals,
             },
         )?;
         queued += 1;
     }
     core.emit(Event::Inbox);
     Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+async fn get_settings(State(core): State<AppState>) -> Json<settings::AppSettings> {
+    Json(core.with_db(settings::load))
+}
+
+async fn put_settings(
+    State(core): State<AppState>,
+    Json(s): Json<settings::AppSettings>,
+) -> ApiResult<settings::AppSettings> {
+    settings::validate(&s).map_err(bad)?;
+    core.db(|c| settings::save(c, &s))
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    core.emit(Event::Settings);
+    Ok(Json(s))
+}
+
+#[derive(Deserialize)]
+struct BakeRequest {
+    mode: crate::export::CutMode,
+}
+
+async fn bake_preview(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(req): Json<BakeRequest>,
+) -> ApiResult<bake::BakePreview> {
+    bake::preview(&core, id, req.mode)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .map(Json)
+        .ok_or(ApiError(StatusCode::NOT_FOUND, "no such clip".into()))
+}
+
+async fn start_bake(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(req): Json<BakeRequest>,
+) -> ApiResult<serde_json::Value> {
+    bake::start(&core, id, req.mode).map_err(bad)?;
+    Ok(Json(serde_json::json!({ "queued": 1 })))
+}
+
+async fn delete_clip(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    let moved = bake::delete_clip(&core, id).map_err(bad)?;
+    Ok(Json(serde_json::json!({
+        "movedTo": moved.map(|p| p.to_string_lossy().into_owned())
+    })))
 }
 
 async fn job_list(State(core): State<AppState>) -> Json<Vec<jobs::JobView>> {
@@ -892,6 +953,7 @@ async fn events(
             Ok(Event::Jobs) => "jobs",
             Ok(Event::Inbox) => "inbox",
             Ok(Event::Library) => "library",
+            Ok(Event::Settings) => "settings",
             Err(_) => "all",
         };
         // Browsers drop events with no data, so send the name as data too.
