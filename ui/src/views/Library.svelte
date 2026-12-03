@@ -196,6 +196,7 @@
               class="card"
               class:selected={store.selected === c.id}
               onclick={() => (store.selected = c.id)}
+              ondblclick={() => store.openClip(c.id)}
               aria-pressed={store.selected === c.id}
             >
               <div class="poster">
@@ -239,7 +240,9 @@
             {/each}
           </div>
           <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-          <p class="muted small">Playback and editing arrive in the next milestones.</p>
+          <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
+            {detail.cacheReady ? 'Open' : 'Preparing…'}
+          </button>
         {:else}
           <p class="muted small">Select a clip to see its details.</p>
         {/if}

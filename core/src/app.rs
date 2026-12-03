@@ -90,6 +90,7 @@ impl Core {
 
     /// Start the job workers and the source folder watcher.
     pub fn start(self: &Arc<Self>, workers: usize) {
+        crate::jobs::backfill_waveforms(self);
         for _ in 0..workers.max(1) {
             let core = self.clone();
             tokio::spawn(async move { crate::jobs::worker(core).await });

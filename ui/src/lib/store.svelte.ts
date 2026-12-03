@@ -32,6 +32,13 @@ class Store {
   filter = $state<ClipFilter>(noFilter());
   sort = $state<ClipSort>('added');
   selected = $state<number | null>(null);
+  /** When the user asked to open a clip, for the click-to-playing time. */
+  openRequestedAt: number | null = null;
+
+  openClip(id: number): void {
+    this.openRequestedAt = performance.now();
+    window.location.hash = `#/clip/${id}`;
+  }
 
   readonly newCount = $derived(this.inbox.filter((e) => e.status === 'new').length);
   readonly activeJobs = $derived(this.jobs.filter((j) => j.state === 'queued' || j.state === 'running').length);

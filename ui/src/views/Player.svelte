@@ -1,0 +1,703 @@
+<script lang="ts">
+  // Player and editor for one clip: proxy video as the clock, one lane per
+  // audio track with live mute, solo and gain, and a segment bar for cuts.
+  // Cuts save as soon as they change. The mix is live until "Save mix".
+
+  import { onDestroy, onMount } from 'svelte';
+  import { api, cacheUrl, type ClipDetail, type Waveforms } from '../lib/api';
+  import ClipEditor from '../lib/ClipEditor.svelte';
+  import { trackColor } from '../lib/colors';
+  import Header from '../lib/Header.svelte';
+  import Waveform from '../lib/Waveform.svelte';
+  import { createBackend } from '../lib/player/backends';
+  import { MultiTrackPlayer } from '../lib/player/MultiTrackPlayer';
+  import * as seg from '../lib/segments';
+  import { store } from '../lib/store.svelte';
+
+  let { id }: { id: number } = $props();
+
+  let clip = $state<ClipDetail | null>(null);
+  let error = $state('');
+  let video = $state<HTMLVideoElement>();
+  let player: MultiTrackPlayer | null = null;
+  let ready = $state(false);
+  let playing = $state(false);
+  let nowMs = $state(0);
+  let durationMs = $state(0);
+
+  // Live mix, one entry per track.
+  let gains = $state<number[]>([]);
+  let muted = $state<boolean[]>([]);
+  let solo = $state<boolean[]>([]);
+  let levels = $state<number[]>([]);
+
+  // Cuts, in playback order.
+  let segments = $state<seg.Segment[]>([]);
+  let selected = $state(0);
+  let preview = $state(true);
+  let playIndex = 0;
+  let waves = $state<Waveforms | null>(null);
+  let notice = $state('');
+
+  const openedAt = store.openRequestedAt ?? performance.now();
+  let reportedPlay = false;
+
+  const anySolo = $derived(solo.some(Boolean));
+  const mixDirty = $derived(
+    clip !== null && clip.tracks.some((t, i) => Math.abs(t.gain - (gains[i] ?? 1)) > 0.001 || t.muted !== muted[i]),
+  );
+  const keptMs = $derived(seg.keptMs(segments));
+  const cut = $derived(!seg.isWhole(segments, durationMs));
+
+  async function open() {
+    try {
+      const detail = await api.clip(id);
+      clip = detail;
+      store.selected = id;
+      durationMs = detail.durationMs ?? 0;
+      segments = seg.kept(detail.segments, durationMs);
+      gains = detail.tracks.map((t) => t.gain);
+      muted = detail.tracks.map((t) => t.muted);
+      solo = detail.tracks.map(() => false);
+      levels = detail.tracks.map(() => 0);
+      if (!detail.cacheReady) {
+        error = 'This clip is still being prepared. It opens once its playback files are ready.';
+        return;
+      }
+      await loadMedia(detail);
+      void loadWaves();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function loadMedia(detail: ClipDetail) {
+    if (!video) return;
+    video.src = cacheUrl(detail.id, 'proxy.mp4');
+    const p = new MultiTrackPlayer(video, createBackend('hybrid'));
+    player = p;
+    await p.load(detail.tracks.map((t) => cacheUrl(detail.id, `a${t.idx}.m4a`)));
+    if (player !== p) return;
+    detail.tracks.forEach((_, i) => {
+      p.setGain(i, gains[i]);
+      p.setMuted(i, muted[i]);
+    });
+    ready = true;
+    // Start where the first kept part begins, and play right away: the click
+    // that opened the clip lets audio start.
+    if (segments[0].startMs > 0) p.seek(segments[0].startMs / 1000);
+    p.play().catch(() => {});
+  }
+
+  async function loadWaves() {
+    for (let i = 0; i < 20 && !waves; i++) {
+      waves = await api.waveforms(id).catch(() => null);
+      if (!waves) await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+
+  // Keep the details pane current after edits, without touching live state.
+  $effect(() => {
+    void store.clips;
+    if (!clip) return;
+    api.clip(id).then(
+      (d) => {
+        // Tracks only change here, and a slow reply could undo a saved mix.
+        if (clip) clip = { ...d, tracks: clip.tracks };
+      },
+      () => {},
+    );
+  });
+
+  let raf = 0;
+  function tick() {
+    raf = requestAnimationFrame(tick);
+    if (!video || !player) return;
+    nowMs = video.currentTime * 1000;
+    if (!durationMs && Number.isFinite(video.duration)) durationMs = video.duration * 1000;
+    levels = player.levels();
+    if (preview && !video.paused && !video.seeking && segments.length) {
+      const step = seg.follow(segments, playIndex, nowMs);
+      playIndex = step.index;
+      if (step.stop) {
+        player.pause();
+        player.seek(segments[step.index].endMs / 1000);
+      } else if (step.seekMs !== undefined) {
+        player.seek(step.seekMs / 1000);
+      }
+    }
+  }
+
+  function onPlaying() {
+    playing = true;
+    if (!reportedPlay) {
+      reportedPlay = true;
+      void api.timing('click_to_playing', performance.now() - openedAt).catch(() => {});
+    }
+  }
+
+  onMount(() => {
+    raf = requestAnimationFrame(tick);
+    void open();
+  });
+
+  onDestroy(() => {
+    cancelAnimationFrame(raf);
+    clearTimeout(saveTimer);
+    if (pendingSave) void pendingSave();
+    player?.destroy();
+    player = null;
+  });
+
+  // ---- transport
+
+  function toggle() {
+    if (!player || !video) return;
+    if (video.paused) {
+      // From the end of the last kept part, start over.
+      const last = segments[segments.length - 1];
+      if (preview && last && nowMs >= last.endMs - 50) {
+        playIndex = 0;
+        player.seek(segments[0].startMs / 1000);
+      }
+      void player.play();
+    } else {
+      player.pause();
+    }
+  }
+
+  function seekMs(ms: number) {
+    if (!player) return;
+    const t = Math.min(Math.max(0, ms), durationMs);
+    playIndex = Math.max(0, seg.at(segments, t));
+    player.seek(t / 1000);
+    nowMs = t;
+  }
+
+  const step = (ms: number) => seekMs(nowMs + ms);
+
+  // ---- mix
+
+  function setGain(i: number, v: number) {
+    gains[i] = v;
+    player?.setGain(i, v);
+  }
+  function toggleMute(i: number) {
+    muted[i] = !muted[i];
+    player?.setMuted(i, muted[i]);
+  }
+  function toggleSolo(i: number) {
+    solo[i] = !solo[i];
+    player?.setSolo(i, solo[i]);
+  }
+
+  async function saveMix() {
+    if (!clip) return;
+    const tracks = clip.tracks.map((t, i) => ({ idx: t.idx, gain: gains[i], muted: muted[i] }));
+    try {
+      await api.setMix(clip.id, tracks);
+      clip = { ...clip, tracks: clip.tracks.map((t, i) => ({ ...t, gain: gains[i], muted: muted[i] })) };
+      notice = 'Mix saved.';
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  function revertMix() {
+    if (!clip) return;
+    clip.tracks.forEach((t, i) => {
+      setGain(i, t.gain);
+      muted[i] = t.muted;
+      player?.setMuted(i, t.muted);
+    });
+  }
+
+  // ---- cuts
+
+  let saveTimer: ReturnType<typeof setTimeout> | undefined;
+  let pendingSave: (() => Promise<void>) | null = null;
+
+  function setSegments(next: seg.Segment[] | null, why = '') {
+    if (!next) {
+      if (why) notice = why;
+      return;
+    }
+    segments = next;
+    notice = '';
+    selected = Math.min(selected, next.length - 1);
+    const list = seg.isWhole(next, durationMs) ? [] : next;
+    pendingSave = async () => {
+      pendingSave = null;
+      try {
+        await api.setSegments(id, list);
+      } catch (e) {
+        notice = e instanceof Error ? e.message : String(e);
+      }
+    };
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => void pendingSave?.(), 300);
+  }
+
+  function splitHere() {
+    const next = seg.split(segments, nowMs);
+    setSegments(next, 'Move the playhead inside a segment, at least half a second from its edges.');
+    if (next) selected = seg.at(next, nowMs);
+  }
+
+  function removeSelected() {
+    setSegments(seg.remove(segments, selected), 'The last segment cannot be removed.');
+  }
+
+  function moveSelected(dir: -1 | 1) {
+    const next = seg.move(segments, selected, dir);
+    if (next) {
+      setSegments(next);
+      selected += dir;
+    }
+  }
+
+  const resetCuts = () => setSegments([{ startMs: 0, endMs: durationMs }]);
+
+  // ---- timeline geometry
+
+  let bar = $state<HTMLElement>();
+  const pct = (ms: number) => (durationMs > 0 ? (ms / durationMs) * 100 : 0);
+  function msAt(e: PointerEvent | MouseEvent, el: HTMLElement): number {
+    const r = el.getBoundingClientRect();
+    return ((e.clientX - r.left) / r.width) * durationMs;
+  }
+
+  function seekOnLane(e: MouseEvent) {
+    seekMs(msAt(e, e.currentTarget as HTMLElement));
+  }
+
+  function clickBar(e: MouseEvent) {
+    const ms = msAt(e, e.currentTarget as HTMLElement);
+    const i = seg.at(segments, ms);
+    if (i >= 0) selected = i;
+    seekMs(ms);
+  }
+
+  function dragEdge(e: PointerEvent, i: number, edge: 'start' | 'end') {
+    e.stopPropagation();
+    e.preventDefault();
+    const el = bar;
+    if (!el) return;
+    selected = i;
+    const target = e.currentTarget as HTMLElement;
+    target.setPointerCapture(e.pointerId);
+    const move = (ev: PointerEvent) => {
+      segments = seg.setEdge(segments, i, edge, msAt(ev, el), durationMs);
+      const s = segments[i];
+      seekMs(edge === 'start' ? s.startMs : s.endMs - 1);
+    };
+    const up = () => {
+      target.removeEventListener('pointermove', move);
+      target.removeEventListener('pointerup', up);
+      setSegments(segments);
+    };
+    target.addEventListener('pointermove', move);
+    target.addEventListener('pointerup', up);
+  }
+
+  // ---- keyboard (optional; everything has a button)
+
+  function key(e: KeyboardEvent) {
+    const t = e.target as HTMLElement;
+    if (t.closest('input, textarea, select, [contenteditable]')) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === ' ') {
+      e.preventDefault();
+      toggle();
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      step((e.key === 'ArrowLeft' ? -1 : 1) * (e.shiftKey ? 5000 : 1000));
+    } else if (e.key === 's' || e.key === 'S') {
+      splitHere();
+    } else if (e.key === 'Delete') {
+      const i = seg.at(segments, nowMs);
+      if (i >= 0) {
+        selected = i;
+        removeSelected();
+      }
+    } else if (/^[1-9]$/.test(e.key)) {
+      const i = Number(e.key) - 1;
+      if (i < gains.length) toggleMute(i);
+    } else if (e.key === 'Escape') {
+      window.location.hash = '#/';
+    }
+  }
+</script>
+
+<svelte:window onkeydown={key} />
+
+<div class="app">
+  <Header back />
+
+  <div class="body">
+    <main>
+      <div class="stage">
+        <!-- svelte-ignore a11y_media_has_caption -->
+        <video
+          bind:this={video}
+          muted
+          playsinline
+          preload="auto"
+          onplaying={onPlaying}
+          onpause={() => (playing = false)}
+          onended={() => (playing = false)}
+          onclick={toggle}
+        ></video>
+        {#if error}
+          <div class="overlay muted">{error}</div>
+        {:else if !ready}
+          <div class="overlay muted mono">loading…</div>
+        {/if}
+      </div>
+
+      <div class="transport">
+        <button class="primary play" onclick={toggle} disabled={!ready} aria-label={playing ? 'Pause' : 'Play'}>
+          {playing ? 'Pause' : 'Play'}
+        </button>
+        <span class="mono time">{seg.timecode(nowMs)} <span class="muted">/ {seg.timecode(durationMs)}</span></span>
+        {#if cut}
+          <span class="mono muted small">kept {seg.timecode(keptMs)}</span>
+        {/if}
+        <div class="sep"></div>
+        <button onclick={splitHere} disabled={!ready}>Split</button>
+        <button onclick={removeSelected} disabled={!ready || segments.length < 2}>Delete segment</button>
+        <button onclick={() => moveSelected(-1)} disabled={selected <= 0} aria-label="Play selected segment earlier">
+          ‹ Earlier
+        </button>
+        <button
+          onclick={() => moveSelected(1)}
+          disabled={selected >= segments.length - 1}
+          aria-label="Play selected segment later"
+        >
+          Later ›
+        </button>
+        {#if cut}<button class="link" onclick={resetCuts}>Reset cuts</button>{/if}
+        <label class="check muted small"><input type="checkbox" bind:checked={preview} /> Skip cut parts</label>
+        <div class="grow"></div>
+        {#if notice}<span class="muted small notice">{notice}</span>{/if}
+        <button onclick={revertMix} disabled={!mixDirty}>Revert mix</button>
+        <button class="primary" onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+      </div>
+
+      <section class="panel tracks">
+        <span class="title">Tracks</span>
+        <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px">
+          {#each clip?.tracks ?? [] as t, i (t.idx)}
+            {@const gone = muted[i] || (anySolo && !solo[i])}
+            <div class="controls" style:grid-row={i + 1}>
+              <span class="swatch" style:background={trackColor(i)}></span>
+              <span class="label" class:gone title={t.label}>{t.label}</span>
+              <button
+                class="tog"
+                class:on={muted[i]}
+                onclick={() => toggleMute(i)}
+                aria-pressed={muted[i]}
+                title="Mute"
+              >
+                M
+              </button>
+              <button class="tog" class:on={solo[i]} onclick={() => toggleSolo(i)} aria-pressed={solo[i]} title="Solo">
+                S
+              </button>
+              <input
+                type="range"
+                min="0"
+                max="2"
+                step="0.01"
+                value={gains[i]}
+                oninput={(e) => setGain(i, Number(e.currentTarget.value))}
+                ondblclick={() => setGain(i, 1)}
+                aria-label="Volume for {t.label}"
+              />
+              <span class="mono pct">{Math.round((gains[i] ?? 1) * 100)}%</span>
+              <span class="meter">
+                <span
+                  style:height="{Math.min(1, (levels[i] ?? 0) * 1.4) * 100}%"
+                  style:background={gone ? 'var(--line-strong)' : trackColor(i)}
+                ></span>
+              </span>
+            </div>
+            <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+            <div class="lane" style:grid-row={i + 1} class:gone onclick={seekOnLane}>
+              <Waveform
+                peaks={waves?.tracks[i] ?? null}
+                peaksPerSecond={waves?.peaksPerSecond ?? 1}
+                {durationMs}
+                {segments}
+                color={trackColor(i)}
+              />
+            </div>
+          {/each}
+
+          <div class="controls seglabel" style:grid-row={gains.length + 1}>
+            <span class="muted small">Segments</span>
+            <span class="mono muted small">{segments.length}</span>
+          </div>
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div class="segbar" style:grid-row={gains.length + 1} bind:this={bar} onclick={clickBar}>
+            {#each segments as s, i (`${s.startMs}-${i}`)}
+              <div
+                class="seg"
+                class:sel={i === selected}
+                style:left="{pct(s.startMs)}%"
+                style:width="{pct(s.endMs - s.startMs)}%"
+                title="{seg.timecode(s.startMs)} to {seg.timecode(s.endMs)}"
+              >
+                <span class="handle start" onpointerdown={(e) => dragEdge(e, i, 'start')}></span>
+                {#if segments.length > 1}<span class="num mono">{i + 1}</span>{/if}
+                <span class="handle end" onpointerdown={(e) => dragEdge(e, i, 'end')}></span>
+              </div>
+            {/each}
+          </div>
+
+          <div class="playhead-layer" style:grid-row="1 / {gains.length + 2}">
+            <div class="playhead" style:left="{pct(nowMs)}%"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="panel drawer">
+      <span class="title">Details</span>
+      <div class="scroll">
+        {#if clip}
+          <ClipEditor {clip} />
+        {/if}
+      </div>
+    </aside>
+  </div>
+</div>
+
+<style>
+  .app {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    gap: 16px;
+    padding: 6px 16px 12px;
+  }
+  main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .stage {
+    position: relative;
+    flex: 1;
+    min-height: 160px;
+    background: #000;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  video {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+  }
+  .overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    text-align: center;
+  }
+  .transport {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .play {
+    min-width: 72px;
+  }
+  .time {
+    font-size: 13px;
+    min-width: 150px;
+  }
+  .sep {
+    width: 1px;
+    height: 20px;
+    background: var(--line);
+    margin: 0 4px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .small {
+    font-size: 12px;
+  }
+  .notice {
+    max-width: 320px;
+  }
+  .link {
+    border: 0;
+    background: none;
+    color: var(--muted);
+  }
+  .link:hover {
+    color: var(--text);
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .tracks {
+    flex: none;
+  }
+  .grid {
+    position: relative;
+    display: grid;
+    grid-template-columns: 300px 1fr;
+    column-gap: 12px;
+    row-gap: 4px;
+  }
+  .controls {
+    grid-column: 1;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .swatch {
+    width: 4px;
+    height: 28px;
+    border-radius: var(--radius);
+    flex: none;
+  }
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+  }
+  .label.gone {
+    color: var(--muted);
+  }
+  .tog {
+    width: 26px;
+    padding: 2px 0;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .tog.on {
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  input[type='range'] {
+    width: 80px;
+  }
+  .pct {
+    width: 38px;
+    text-align: right;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .meter {
+    width: 6px;
+    height: 28px;
+    background: var(--raised);
+    border-radius: var(--radius);
+    overflow: hidden;
+    display: flex;
+    flex-direction: column-reverse;
+  }
+  .meter span {
+    display: block;
+    width: 100%;
+  }
+  .lane {
+    grid-column: 2;
+    background: #17181a;
+    border-radius: var(--radius);
+    cursor: pointer;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .lane.gone {
+    opacity: 0.4;
+  }
+  .seglabel {
+    justify-content: space-between;
+    padding-left: 10px;
+  }
+  .segbar {
+    grid-column: 2;
+    position: relative;
+    background: #17181a;
+    border-radius: var(--radius);
+    cursor: pointer;
+  }
+  .seg {
+    position: absolute;
+    top: 3px;
+    bottom: 3px;
+    background: rgba(111, 211, 180, 0.18);
+    border: 1px solid rgba(111, 211, 180, 0.45);
+    border-radius: var(--radius);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .seg.sel {
+    background: rgba(111, 211, 180, 0.32);
+    border-color: var(--accent);
+  }
+  .num {
+    font-size: 11px;
+    color: #b9ecda;
+  }
+  .handle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: ew-resize;
+  }
+  .handle.start {
+    left: -4px;
+  }
+  .handle.end {
+    right: -4px;
+  }
+  .playhead-layer {
+    grid-column: 2;
+    position: relative;
+    pointer-events: none;
+  }
+  .playhead {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 1px;
+    background: var(--text);
+  }
+  .drawer {
+    width: 320px;
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    padding: 20px 16px 16px;
+  }
+</style>

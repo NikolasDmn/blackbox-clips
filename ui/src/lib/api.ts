@@ -137,6 +137,25 @@ export interface ClipDetail extends ClipSummary {
   container: string | null;
   filePath: string;
   tracks: Track[];
+  /** Parts to keep, in playback order. Empty means the whole clip. */
+  segments: Segment[];
+}
+
+export interface Segment {
+  startMs: number;
+  endMs: number;
+}
+
+export interface TrackMix {
+  idx: number;
+  gain: number;
+  muted: boolean;
+}
+
+export interface Waveforms {
+  peaksPerSecond: number;
+  /** One list per track, each peak 0 to 255. */
+  tracks: number[][];
 }
 
 export interface Source {
@@ -159,7 +178,7 @@ export interface InboxEntry {
 
 export interface Job {
   id: number;
-  kind: 'import' | 'build_cache' | 'unknown';
+  kind: 'import' | 'build_cache' | 'waveforms' | 'unknown';
   label: string;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
@@ -218,6 +237,13 @@ export const api = {
   updateClip: (id: number, patch: ClipPatch) => request<unknown>('PATCH', `/api/clips/${id}`, patch),
   setClipPeople: (id: number, names: string[]) => request<unknown>('PUT', `/api/clips/${id}/people`, { names }),
   setClipTags: (id: number, names: string[]) => request<unknown>('PUT', `/api/clips/${id}/tags`, { names }),
+  setSegments: (id: number, segments: Segment[]) => request<unknown>('PUT', `/api/clips/${id}/segments`, { segments }),
+  setMix: (id: number, tracks: TrackMix[]) => request<unknown>('PUT', `/api/clips/${id}/mix`, { tracks }),
+  /** Peak data for the lanes, or null while it is still being built. */
+  waveforms: async (id: number): Promise<Waveforms | null> => {
+    const res = await fetch(cacheUrl(id, 'waveforms.json'), { cache: 'no-store' });
+    return res.ok ? ((await res.json()) as Waveforms) : null;
+  },
   people: () => getJson<Person[]>('/api/people'),
   createPerson: (name: string, aliases: string[] = []) => request<Person>('POST', '/api/people', { name, aliases }),
   updatePerson: (id: number, patch: { name?: string; aliases?: string[] }) =>

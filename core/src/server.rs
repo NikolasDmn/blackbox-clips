@@ -23,6 +23,7 @@ use tower_http::{
 };
 
 use crate::app::{Core, Event};
+use crate::edit;
 use crate::organize::{self, ClipFilter, ClipPatch, OrgError};
 use crate::{inbox, jobs, token};
 
@@ -75,6 +76,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}", get(clip).patch(update_clip))
         .route("/api/clips/{id}/people", put(set_clip_people))
         .route("/api/clips/{id}/tags", put(set_clip_tags))
+        .route("/api/clips/{id}/segments", put(set_segments))
+        .route("/api/clips/{id}/mix", put(set_mix))
         .route("/api/people", get(people).post(create_person))
         .route(
             "/api/people/{id}",
@@ -397,6 +400,8 @@ struct ClipDetail {
     container: Option<String>,
     file_path: String,
     tracks: Vec<Track>,
+    /// Parts to keep, in playback order. Empty means the whole clip.
+    segments: Vec<edit::Segment>,
 }
 
 async fn clip(
@@ -428,7 +433,9 @@ async fn clip(
                 })
             })?
             .collect::<Result<_, _>>()?;
+        let segments = edit::segments(c, id)?;
         Ok(Some(ClipDetail {
+            segments,
             summary,
             notes: notes.unwrap_or_default(),
             container,
@@ -451,7 +458,7 @@ struct ClipPatchBody {
 }
 
 /// Run an edit, then tell the UI the library changed.
-fn edit<T>(
+fn change<T>(
     core: &Core,
     f: impl FnOnce(&rusqlite::Connection) -> organize::OrgResult<T>,
 ) -> Result<T, ApiError> {
@@ -471,7 +478,7 @@ async fn update_clip(
         favourite: b.favourite,
         game: b.game,
     };
-    edit(&core, |c| organize::update_clip(c, id, &patch))?;
+    change(&core, |c| organize::update_clip(c, id, &patch))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -485,7 +492,7 @@ async fn set_clip_people(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<Names>,
 ) -> ApiResult<serde_json::Value> {
-    edit(&core, |c| organize::set_clip_people(c, id, &b.names))?;
+    change(&core, |c| organize::set_clip_people(c, id, &b.names))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -494,7 +501,35 @@ async fn set_clip_tags(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<Names>,
 ) -> ApiResult<serde_json::Value> {
-    edit(&core, |c| organize::set_clip_tags(c, id, &b.names))?;
+    change(&core, |c| organize::set_clip_tags(c, id, &b.names))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct SegmentsBody {
+    segments: Vec<edit::Segment>,
+}
+
+async fn set_segments(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<SegmentsBody>,
+) -> ApiResult<serde_json::Value> {
+    change(&core, |c| edit::set_segments(c, id, &b.segments))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+struct MixBody {
+    tracks: Vec<edit::TrackMix>,
+}
+
+async fn set_mix(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<MixBody>,
+) -> ApiResult<serde_json::Value> {
+    change(&core, |c| edit::set_mix(c, id, &b.tracks))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -514,7 +549,7 @@ async fn create_person(
 ) -> ApiResult<organize::Person> {
     let name = b.name.ok_or_else(|| bad("name is required"))?;
     let aliases = b.aliases.unwrap_or_default();
-    Ok(Json(edit(&core, |c| {
+    Ok(Json(change(&core, |c| {
         organize::create_person(c, &name, &aliases)
     })?))
 }
@@ -524,7 +559,7 @@ async fn update_person(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<PersonBody>,
 ) -> ApiResult<organize::Person> {
-    Ok(Json(edit(&core, |c| {
+    Ok(Json(change(&core, |c| {
         organize::update_person(c, id, b.name.as_deref(), b.aliases.as_deref())
     })?))
 }
@@ -533,7 +568,7 @@ async fn delete_person(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
 ) -> ApiResult<serde_json::Value> {
-    edit(&core, |c| organize::delete_person(c, id))?;
+    change(&core, |c| organize::delete_person(c, id))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -547,7 +582,7 @@ async fn merge_person(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<MergeBody>,
 ) -> ApiResult<organize::Person> {
-    Ok(Json(edit(&core, |c| {
+    Ok(Json(change(&core, |c| {
         organize::merge_person(c, id, b.into)
     })?))
 }
@@ -565,7 +600,7 @@ async fn create_tag(
     State(core): State<AppState>,
     Json(b): Json<TagBody>,
 ) -> ApiResult<organize::Tag> {
-    Ok(Json(edit(&core, |c| organize::create_tag(c, &b.name))?))
+    Ok(Json(change(&core, |c| organize::create_tag(c, &b.name))?))
 }
 
 async fn rename_tag(
@@ -573,14 +608,16 @@ async fn rename_tag(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<TagBody>,
 ) -> ApiResult<organize::Tag> {
-    Ok(Json(edit(&core, |c| organize::rename_tag(c, id, &b.name))?))
+    Ok(Json(change(&core, |c| {
+        organize::rename_tag(c, id, &b.name)
+    })?))
 }
 
 async fn delete_tag(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
 ) -> ApiResult<serde_json::Value> {
-    edit(&core, |c| organize::delete_tag(c, id))?;
+    change(&core, |c| organize::delete_tag(c, id))?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -589,7 +626,7 @@ async fn merge_tag(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<MergeBody>,
 ) -> ApiResult<organize::Tag> {
-    Ok(Json(edit(&core, |c| organize::merge_tag(c, id, b.into))?))
+    Ok(Json(change(&core, |c| organize::merge_tag(c, id, b.into))?))
 }
 
 #[derive(Serialize)]

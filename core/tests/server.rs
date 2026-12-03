@@ -334,6 +334,26 @@ async fn imports_a_clip_end_to_end() {
     let res = send(&s, get(&format!("/media/cache/{id}/a2.m4a"))).await;
     assert_eq!(res.status(), StatusCode::OK);
 
+    let waves = s.core.library.cache_dir(id).join("waveforms.json");
+    wait_for("waveforms", async || waves.is_file()).await;
+    let w: serde_json::Value = serde_json::from_slice(&std::fs::read(&waves).unwrap()).unwrap();
+    let tracks = w["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 3);
+    let dur_s = clip["durationMs"].as_f64().unwrap() / 1000.0;
+    let expect = (dur_s * w["peaksPerSecond"].as_f64().unwrap()).round() as i64;
+    for t in tracks {
+        let peaks = t.as_array().unwrap();
+        assert!(
+            (peaks.len() as i64 - expect).abs() <= 2,
+            "{} peaks, expected {expect}",
+            peaks.len()
+        );
+        assert!(
+            peaks.iter().any(|p| p.as_u64().unwrap() > 20),
+            "track has sound"
+        );
+    }
+
     // The original is untouched and now shows as imported.
     assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
     s.core.rescan();
@@ -635,4 +655,60 @@ async fn organizes_and_searches_clips() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     let res = send(&s, get("/api/clips?people=abc")).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn saves_segments_and_mix() {
+    let s = setup();
+    s.core
+        .db(|c| {
+            c.execute_batch(
+                "insert into game (id, name) values (1, 'Apex');
+                 insert into clip (id, game_id, name, file_path, content_hash, added_at, duration_ms)
+                   values (1, 1, 'a', 'x', 'h', '2026-01-01', 60000);
+                 insert into audio_track (clip_id, idx, label) values (1, 0, 'Game'), (1, 1, 'Mic');",
+            )
+        })
+        .unwrap();
+    let segs =
+        serde_json::json!([{ "startMs": 30000, "endMs": 40000 }, { "startMs": 0, "endMs": 5000 }]);
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/segments",
+            serde_json::json!({ "segments": segs }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/mix",
+            serde_json::json!({ "tracks": [{ "idx": 1, "gain": 0.5, "muted": true }] }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let clip = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(clip["segments"], segs);
+    assert_eq!(clip["tracks"][1]["gain"], 0.5);
+    assert_eq!(clip["tracks"][1]["muted"], true);
+    assert_eq!(clip["tracks"][0]["muted"], false);
+
+    let overlap =
+        serde_json::json!([{ "startMs": 0, "endMs": 5000 }, { "startMs": 4000, "endMs": 9000 }]);
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/segments",
+            serde_json::json!({ "segments": overlap }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(res).await["error"], "segments overlap");
 }

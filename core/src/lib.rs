@@ -4,6 +4,7 @@
 pub mod app;
 pub mod copy;
 pub mod db;
+pub mod edit;
 pub mod inbox;
 pub mod jobs;
 pub mod library;
@@ -11,6 +12,7 @@ pub mod media;
 pub mod organize;
 pub mod server;
 pub mod token;
+pub mod waveform;
 
 pub use app::Core;
 pub use library::Library;
