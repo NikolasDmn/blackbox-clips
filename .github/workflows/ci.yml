@@ -88,3 +88,40 @@ jobs:
           name: blackbox-clips-m0-windows
           path: dist/blackbox-clips-m0
           retention-days: 30
+
+  linux:
+    runs-on: ubuntu-22.04
+    needs: fixtures
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install webview build deps
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev
+      - name: Build UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Build desktop shell and server
+        run: cargo build --release -p blackbox-desktop -p blackbox-server --features blackbox-desktop/custom-protocol
+      - uses: actions/download-artifact@v4
+        with:
+          name: fixtures
+          path: dist/blackbox-clips-m0/fixtures
+      - name: Assemble
+        run: |
+          cp target/release/blackbox-clips target/release/blackbox-server dist/blackbox-clips-m0/
+          cp -r ui/dist dist/blackbox-clips-m0/ui
+          cp docs/milestones/m0-spike.md dist/blackbox-clips-m0/HOW-TO-TEST.md
+          tar -C dist -czf blackbox-clips-m0-linux.tar.gz blackbox-clips-m0
+      - uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-clips-m0-linux
+          path: blackbox-clips-m0-linux.tar.gz
+          retention-days: 30

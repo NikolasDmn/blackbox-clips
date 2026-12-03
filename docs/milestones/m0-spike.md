@@ -26,6 +26,21 @@ The page has two audio backends:
 
 Do this for `3 tracks` and `3 tracks 5 min 1080p60` in both modes, plus `6 tracks` in one mode. That is five reports.
 
+## How to test on Linux
+
+The Linux build (`blackbox-clips-m0-linux`, a tarball so file modes survive) holds the desktop shell, the browser server, the UI and the clips. It needs WebKitGTK 4.1 and GStreamer codecs. On Ubuntu or Debian:
+
+```
+sudo apt install libwebkit2gtk-4.1-0 gstreamer1.0-libav gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
+```
+
+Then, from the unpacked folder:
+
+- `./blackbox-clips` runs the desktop shell in WebKitGTK.
+- `./blackbox-server --media fixtures --ui ui` prints a URL. Open it in Chrome or Chromium, which runs the same engine as WebView2 and is the best stand-in for Windows.
+
+Follow the same steps as on Windows. Please say which one each report came from.
+
 ## Results so far (headless Chromium on Linux, software video)
 
 Playwright's Chromium uses the same engine as WebView2, so these numbers are a fair preview, but they are not the gate. Each row is a 20 to 30 s stress test. Drift is audio position minus video position as the player measures it.
