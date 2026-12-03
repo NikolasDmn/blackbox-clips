@@ -207,10 +207,36 @@ describe('MultiTrackPlayer', () => {
     advance(300);
     advance(100, [0, 45, 0]);
     tick();
+    // One reading over the threshold is not enough.
+    expect(player.stats().resyncs).toBe(0);
+    advance(100);
+    tick();
     expect(player.stats().resyncs).toBe(1);
     expect(backend.tracks[1].starts).toHaveLength(2);
     expect(backend.tracks[1].starts[1].offset).toBeCloseTo(video.currentTime);
     expect(backend.tracks[0].starts).toHaveLength(1);
+  });
+
+  it('ignores a single noisy reading', async () => {
+    await player.play();
+    advance(300);
+    advance(100, [0, 60, 0]);
+    tick();
+    advance(100, [0, -60, 0]);
+    tick();
+    advance(100);
+    tick();
+    expect(player.stats().resyncs).toBe(0);
+    expect(backend.tracks[1].starts).toHaveLength(1);
+  });
+
+  it('can resync on the first reading when asked', async () => {
+    await setup(1, { resyncAfter: 1 });
+    await player.play();
+    advance(300);
+    advance(100, [45]);
+    tick();
+    expect(player.stats().resyncs).toBe(1);
   });
 
   it('does not measure tracks that are still settling', async () => {

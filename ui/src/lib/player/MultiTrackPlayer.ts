@@ -40,6 +40,9 @@ export interface AudioBackend {
 export interface PlayerOptions {
   /** Restart a track when it drifts further than this from the video. */
   driftThresholdMs?: number;
+  /** Resync only after this many checks in a row over the threshold, so one
+   *  noisy reading does not cause an audible restart. */
+  resyncAfter?: number;
   checkIntervalMs?: number;
   /** Ignore drift this long after a track (re)starts, while it settles. */
   settleMs?: number;
@@ -81,6 +84,7 @@ export class MultiTrackPlayer {
   readonly tracks: TrackState[] = [];
   private handles: TrackHandle[] = [];
   private startedAt: number[] = [];
+  private over: number[] = [];
   private running = false;
   private seekEndedAt: number | null = null;
   private stopTicker: (() => void) | null = null;
@@ -93,6 +97,7 @@ export class MultiTrackPlayer {
   private lastSeekRestartMs: number | null = null;
 
   readonly driftThresholdMs: number;
+  readonly resyncAfter: number;
   readonly checkIntervalMs: number;
   readonly settleMs: number;
   avOffsetMs: number;
@@ -105,6 +110,7 @@ export class MultiTrackPlayer {
     options: PlayerOptions = {},
   ) {
     this.driftThresholdMs = options.driftThresholdMs ?? 40;
+    this.resyncAfter = Math.max(1, options.resyncAfter ?? 2);
     this.checkIntervalMs = options.checkIntervalMs ?? 100;
     this.settleMs = options.settleMs ?? 250;
     this.avOffsetMs = options.avOffsetMs ?? 0;
@@ -124,6 +130,7 @@ export class MultiTrackPlayer {
     this.tracks.length = 0;
     for (let i = 0; i < this.handles.length; i++) this.tracks.push({ gain: 1, muted: false, solo: false });
     this.startedAt = this.handles.map(() => 0);
+    this.over = this.handles.map(() => 0);
     this.resetStats();
     this.applyGains();
 
@@ -242,6 +249,7 @@ export class MultiTrackPlayer {
     for (let i = 0; i < this.handles.length; i++) {
       this.handles[i].start(Math.max(0, at), this.video.playbackRate);
       this.startedAt[i] = now;
+      this.over[i] = 0;
     }
     if (this.seekEndedAt !== null) {
       this.lastSeekRestartMs = now - this.seekEndedAt;
@@ -274,7 +282,9 @@ export class MultiTrackPlayer {
       this.perTrackMaxMs[i] = Math.max(this.perTrackMaxMs[i], abs);
       this.samples.push(abs);
       if (this.samples.length > MAX_SAMPLES) this.samples.shift();
-      if (abs > this.driftThresholdMs) {
+      this.over[i] = abs > this.driftThresholdMs ? this.over[i] + 1 : 0;
+      if (this.over[i] >= this.resyncAfter) {
+        this.over[i] = 0;
         this.handles[i].stop();
         this.handles[i].start(Math.max(0, at), this.video.playbackRate);
         this.startedAt[i] = now;
