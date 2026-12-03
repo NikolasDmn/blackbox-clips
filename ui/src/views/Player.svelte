@@ -4,8 +4,9 @@
   // Cuts save as soon as they change. The mix is live until "Save mix".
 
   import { onDestroy, onMount } from 'svelte';
-  import { api, cacheUrl, type ClipDetail, type Waveforms } from '../lib/api';
+  import { api, cacheUrl, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
   import ClipEditor from '../lib/ClipEditor.svelte';
+  import ExportDialog from '../lib/ExportDialog.svelte';
   import { trackColor } from '../lib/colors';
   import Header from '../lib/Header.svelte';
   import Waveform from '../lib/Waveform.svelte';
@@ -38,6 +39,21 @@
   let playIndex = 0;
   let waves = $state<Waveforms | null>(null);
   let notice = $state('');
+  let exporting = $state(false);
+  let exports = $state<ExportRow[]>([]);
+
+  const loadExports = () =>
+    api.exports(id).then(
+      (r) => (exports = r),
+      () => {},
+    );
+
+  async function openExport() {
+    // Exports read the saved cuts; make sure the latest ones are stored.
+    clearTimeout(saveTimer);
+    if (pendingSave) await pendingSave();
+    exporting = true;
+  }
 
   const openedAt = store.openRequestedAt ?? performance.now();
   let reportedPlay = false;
@@ -99,6 +115,7 @@
   // Keep the details pane current after edits, without touching live state.
   $effect(() => {
     void store.clips;
+    void loadExports();
     if (!clip) return;
     api.clip(id).then(
       (d) => {
@@ -303,6 +320,7 @@
   // ---- keyboard (optional; everything has a button)
 
   function key(e: KeyboardEvent) {
+    if (exporting) return;
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, select, [contenteditable]')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -323,6 +341,8 @@
     } else if (/^[1-9]$/.test(e.key)) {
       const i = Number(e.key) - 1;
       if (i < gains.length) toggleMute(i);
+    } else if (e.key === 'e' || e.key === 'E') {
+      void openExport();
     } else if (e.key === 'Escape') {
       window.location.hash = '#/';
     }
@@ -381,7 +401,8 @@
         <div class="grow"></div>
         {#if notice}<span class="muted small notice">{notice}</span>{/if}
         <button onclick={revertMix} disabled={!mixDirty}>Revert mix</button>
-        <button class="primary" onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+        <button onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+        <button class="primary" onclick={openExport} disabled={!clip}>Export…</button>
       </div>
 
       <section class="panel tracks">
@@ -467,11 +488,37 @@
       <div class="scroll">
         {#if clip}
           <ClipEditor {clip} />
+          {#if exports.length}
+            <div class="exports">
+              <div class="heading">Exports</div>
+              {#each exports as x (x.id)}
+                <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
+                  {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+                </div>
+              {/each}
+              <div class="mono muted tiny" title={exports[0].filePath}>
+                in {exports[0].filePath.replace(/[\\/][^\\/]*$/, '')}
+              </div>
+            </div>
+          {/if}
         {/if}
       </div>
     </aside>
   </div>
 </div>
+
+{#if exporting && clip}
+  <ExportDialog
+    {clip}
+    {mixDirty}
+    segmentCount={segments.length}
+    onclose={() => (exporting = false)}
+    ondone={(msg) => {
+      exporting = false;
+      notice = msg;
+    }}
+  />
+{/if}
 
 <style>
   .app {
@@ -692,6 +739,33 @@
     bottom: -2px;
     width: 1px;
     background: var(--text);
+  }
+  .exports {
+    margin-top: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .heading {
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.8px;
+    text-transform: uppercase;
+    padding-bottom: 4px;
+  }
+  .xpath {
+    font-size: 12px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .xpath.gone {
+    color: var(--muted);
+  }
+  .tiny {
+    font-size: 11px;
+    word-break: break-all;
   }
   .drawer {
     width: 320px;

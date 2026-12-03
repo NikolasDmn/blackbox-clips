@@ -297,6 +297,10 @@ impl ExportPlan {
                 match pass {
                     Pass::Only => {}
                     Pass::First(log) | Pass::Second(log) => {
+                        // Both passes must see the same frames. The null and
+                        // MP4 muxers differ in frame timing by default, which
+                        // breaks the second pass ("Incomplete MB-tree stats").
+                        a.extend(["-fps_mode", "passthrough"].map(OsString::from));
                         let n = if matches!(pass, Pass::First(_)) {
                             "1"
                         } else {
@@ -791,6 +795,7 @@ mod tests {
         let a = strs(&p.args(&Pass::First("/tmp/pass-7".into())));
         assert!(!a.contains(&"-filter_complex".to_string()));
         assert_eq!(value(&a, "-pass"), "1");
+        assert_eq!(value(&a, "-fps_mode"), "passthrough");
         assert_eq!(value(&a, "-b:v"), "1200k");
         assert!(!a.contains(&"-maxrate".to_string()));
         assert!(!a.contains(&"-c:a".to_string()));
