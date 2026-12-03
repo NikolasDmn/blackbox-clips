@@ -741,9 +741,6 @@
     background: var(--line);
     margin: 0 4px;
   }
-  .grow {
-    flex: 1;
-  }
   .muted {
     color: var(--muted);
   }
