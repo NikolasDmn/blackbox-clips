@@ -2,7 +2,7 @@
 
 Self-owned, ad-free game clip manager. Import clips from per-game folders, trim them, set volume and mute per audio track, tag people and notes, and replay with every audio track separately mutable.
 
-Status: design phase. No code yet.
+Status: M0 spike. See `docs/milestones/m0-spike.md` for how to run and test it.
 
 - `CLAUDE.md`: project instructions for Claude
 - `docs/design/design-doc.md`: design doc and milestones
