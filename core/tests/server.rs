@@ -1,74 +1,107 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
 use axum::{
     body::Body,
     http::{header, Request, StatusCode},
 };
-use blackbox_core::{router, server::find_fixtures, Config};
+use blackbox_core::{media::Tools, router, server::find_fixtures, Config, Core, Library};
 use http_body_util::BodyExt;
 use tower::ServiceExt;
 
 const TOKEN: &str = "secret";
 
-fn setup() -> (tempfile::TempDir, Config) {
+struct Setup {
+    dir: tempfile::TempDir,
+    core: Arc<Core>,
+    config: Config,
+}
+
+fn setup() -> Setup {
     let dir = tempfile::tempdir().unwrap();
-    let clip = dir.path().join("clip");
-    std::fs::create_dir(&clip).unwrap();
+    let fixtures = dir.path().join("fixtures");
+    let clip = fixtures.join("clip");
+    std::fs::create_dir_all(&clip).unwrap();
     std::fs::write(clip.join("proxy.mp4"), b"0123456789").unwrap();
     std::fs::write(clip.join("a0.m4a"), b"a").unwrap();
     std::fs::write(clip.join("a1.m4a"), b"b").unwrap();
     std::fs::write(clip.join("a3.m4a"), b"gap, not counted").unwrap();
-    std::fs::create_dir(dir.path().join("not-a-clip")).unwrap();
+    std::fs::create_dir(fixtures.join("not-a-clip")).unwrap();
+    let library = Library::open(dir.path().join("library")).unwrap();
+    let core = Core::open(library, Tools::locate(), None).unwrap();
     let config = Config {
-        media_dir: dir.path().to_path_buf(),
         ui_dir: None,
         allowed_origins: vec!["http://tauri.localhost".into()],
         token: TOKEN.into(),
+        fixtures_dir: Some(fixtures),
     };
-    (dir, config)
+    Setup { dir, core, config }
 }
 
-async fn send(config: &Config, req: Request<Body>) -> axum::response::Response {
-    router(config.clone()).oneshot(req).await.unwrap()
+async fn send(s: &Setup, req: Request<Body>) -> axum::response::Response {
+    router(s.core.clone(), s.config.clone())
+        .oneshot(req)
+        .await
+        .unwrap()
+}
+
+fn get(uri: &str) -> Request<Body> {
+    Request::get(uri)
+        .header("x-blackbox-token", TOKEN)
+        .body(Body::empty())
+        .unwrap()
+}
+
+fn post(uri: &str, json: serde_json::Value) -> Request<Body> {
+    Request::post(uri)
+        .header("x-blackbox-token", TOKEN)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json.to_string()))
+        .unwrap()
+}
+
+async fn json(res: axum::response::Response) -> serde_json::Value {
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    serde_json::from_slice(&body).unwrap()
 }
 
 #[tokio::test]
 async fn rejects_missing_or_wrong_token() {
-    let (_dir, config) = setup();
+    let s = setup();
     for uri in [
         "/api/health",
         "/api/health?t=wrong",
-        "/media/clip/proxy.mp4",
+        "/media/fixtures/clip/proxy.mp4",
+        "/api/clips",
     ] {
-        let res = send(&config, Request::get(uri).body(Body::empty()).unwrap()).await;
+        let res = send(&s, Request::get(uri).body(Body::empty()).unwrap()).await;
         assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "{uri}");
     }
 }
 
 #[tokio::test]
 async fn accepts_token_in_header_or_query() {
-    let (_dir, config) = setup();
+    let s = setup();
     let res = send(
-        &config,
+        &s,
         Request::get("/api/health?t=secret")
             .body(Body::empty())
             .unwrap(),
     )
     .await;
     assert_eq!(res.status(), StatusCode::OK);
-    let req = Request::get("/api/health")
-        .header("x-blackbox-token", TOKEN)
-        .body(Body::empty())
-        .unwrap();
-    assert_eq!(send(&config, req).await.status(), StatusCode::OK);
+    assert_eq!(send(&s, get("/api/health")).await.status(), StatusCode::OK);
 }
 
 #[tokio::test]
 async fn media_supports_range_requests() {
-    let (_dir, config) = setup();
-    let req = Request::get("/media/clip/proxy.mp4?t=secret")
+    let s = setup();
+    let req = Request::get("/media/fixtures/clip/proxy.mp4?t=secret")
         .header(header::RANGE, "bytes=2-5")
         .body(Body::empty())
         .unwrap();
-    let res = send(&config, req).await;
+    let res = send(&s, req).await;
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
     assert_eq!(res.headers()[header::CONTENT_RANGE], "bytes 2-5/10");
     let body = res.into_body().collect().await.unwrap().to_bytes();
@@ -77,12 +110,12 @@ async fn media_supports_range_requests() {
 
 #[tokio::test]
 async fn cors_allows_only_listed_origins() {
-    let (_dir, config) = setup();
+    let s = setup();
     let req = Request::get("/api/health?t=secret")
         .header(header::ORIGIN, "http://tauri.localhost")
         .body(Body::empty())
         .unwrap();
-    let res = send(&config, req).await;
+    let res = send(&s, req).await;
     assert_eq!(
         res.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN],
         "http://tauri.localhost"
@@ -92,7 +125,7 @@ async fn cors_allows_only_listed_origins() {
         .header(header::ORIGIN, "http://evil.example")
         .body(Body::empty())
         .unwrap();
-    let res = send(&config, req).await;
+    let res = send(&s, req).await;
     assert!(res
         .headers()
         .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
@@ -101,32 +134,283 @@ async fn cors_allows_only_listed_origins() {
 
 #[tokio::test]
 async fn lists_fixtures_with_track_counts() {
-    let (dir, config) = setup();
-    let found = find_fixtures(dir.path());
+    let s = setup();
+    let found = find_fixtures(&s.dir.path().join("fixtures"));
     assert_eq!(found.len(), 1);
-    assert_eq!(found[0].name, "clip");
     assert_eq!(found[0].tracks, 2);
-
-    let res = send(
-        &config,
-        Request::get("/api/fixtures?t=secret")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(&body[..], br#"[{"name":"clip","tracks":2}]"#);
+    let body = json(send(&s, get("/api/fixtures")).await).await;
+    assert_eq!(body, serde_json::json!([{ "name": "clip", "tracks": 2 }]));
 }
 
 #[tokio::test]
 async fn serves_ui_without_token_and_falls_back_to_index() {
-    let (dir, mut config) = setup();
-    let ui = dir.path().join("ui");
+    let mut s = setup();
+    let ui = s.dir.path().join("ui");
     std::fs::create_dir(&ui).unwrap();
     std::fs::write(ui.join("index.html"), b"<html>").unwrap();
-    config.ui_dir = Some(ui);
+    s.config.ui_dir = Some(ui);
     for uri in ["/", "/some/route"] {
-        let res = send(&config, Request::get(uri).body(Body::empty()).unwrap()).await;
+        let res = send(&s, Request::get(uri).body(Body::empty()).unwrap()).await;
         assert_eq!(res.status(), StatusCode::OK, "{uri}");
     }
+}
+
+#[tokio::test]
+async fn source_folders_are_validated() {
+    let s = setup();
+    let res = send(
+        &s,
+        post(
+            "/api/sources",
+            serde_json::json!({ "path": "relative/path" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let inside = s.core.library.root.join("clips");
+    let res = send(
+        &s,
+        post("/api/sources", serde_json::json!({ "path": inside })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let ok = s.dir.path().join("Clips");
+    std::fs::create_dir(&ok).unwrap();
+    let res = send(&s, post("/api/sources", serde_json::json!({ "path": ok }))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let list = json(send(&s, get("/api/sources")).await).await;
+    assert_eq!(list[0]["path"], ok.to_string_lossy().as_ref());
+    // No native dialog outside the desktop shell.
+    let res = send(&s, post("/api/sources/pick", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+}
+
+#[tokio::test]
+async fn import_refuses_paths_not_in_the_inbox() {
+    let s = setup();
+    let res = send(
+        &s,
+        post(
+            "/api/import",
+            serde_json::json!({ "paths": ["/etc/passwd"] }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+}
+
+fn have_ffmpeg() -> bool {
+    std::process::Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+fn make_clip(path: &Path) {
+    let status = std::process::Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=size=320x180:rate=30:duration=2",
+        ])
+        .args([
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=440:d=2",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=f=660:d=2",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=f=880:d=2"])
+        .args(["-map", "0:v", "-map", "1:a", "-map", "2:a", "-map", "3:a"])
+        .args(["-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac"])
+        .args(["-metadata:s:a:1", "title=Mic"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    // Look finished to the inbox's stability check.
+    let old = SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+}
+
+async fn wait_for(what: &str, mut f: impl AsyncFnMut() -> bool) {
+    for _ in 0..200 {
+        if f().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_a_clip_end_to_end() {
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg not found");
+        return;
+    }
+    let s = setup();
+    s.core.start(2);
+    let source = s.dir.path().join("Clips");
+    let game_dir = source.join("Valorant");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    let original = game_dir.join("ace round.mkv");
+    make_clip(&original);
+    let original_bytes = std::fs::read(&original).unwrap();
+
+    let res = send(
+        &s,
+        post("/api/sources", serde_json::json!({ "path": source })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    wait_for("inbox to list the clip as new", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "new")
+    })
+    .await;
+    let inbox = json(send(&s, get("/api/inbox")).await).await;
+    assert_eq!(inbox[0]["game"], "Valorant");
+    let path = inbox[0]["path"].as_str().unwrap().to_string();
+
+    let res = json(
+        send(
+            &s,
+            post("/api/import", serde_json::json!({ "paths": [path] })),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["queued"], 1);
+
+    wait_for("clip with a ready cache", async || {
+        let clips = json(send(&s, get("/api/clips")).await).await;
+        clips
+            .as_array()
+            .unwrap()
+            .first()
+            .is_some_and(|c| c["cacheReady"] == true)
+    })
+    .await;
+
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    let clip = &clips[0];
+    assert_eq!(clip["name"], "ace round");
+    assert_eq!(clip["game"], "Valorant");
+    assert_eq!(clip["width"], 320);
+    let id = clip["id"].as_i64().unwrap();
+
+    let detail = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+    let labels: Vec<&str> = detail["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap())
+        .collect();
+    assert_eq!(labels, ["Track 1", "Mic", "Track 3"]);
+    let copy = s.core.library.resolve(detail["filePath"].as_str().unwrap());
+    assert_eq!(std::fs::read(&copy).unwrap(), original_bytes);
+
+    for f in blackbox_core::jobs::cache_files(&s.core.library.cache_dir(id), 3) {
+        assert!(f.is_file(), "missing {}", f.display());
+    }
+    let res = send(&s, get(&format!("/media/cache/{id}/a2.m4a"))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    // The original is untouched and now shows as imported.
+    assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
+    s.core.rescan();
+    wait_for("inbox to show the clip as imported", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "imported"
+    })
+    .await;
+
+    // Importing it again is a no-op.
+    let res = json(
+        send(
+            &s,
+            post(
+                "/api/import",
+                serde_json::json!({ "paths": [inbox[0]["path"]] }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["queued"], 0);
+    let games = json(send(&s, get("/api/games")).await).await;
+    assert_eq!(
+        games,
+        serde_json::json!([{ "id": 1, "name": "Valorant", "count": 1 }])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrupt_file_fails_without_a_clip_record() {
+    let s = setup();
+    s.core.start(1);
+    let source = s.dir.path().join("Clips");
+    std::fs::create_dir_all(source.join("Game")).unwrap();
+    let bad = source.join("Game").join("broken.mp4");
+    std::fs::write(&bad, b"not a video at all").unwrap();
+    let old = SystemTime::now() - Duration::from_secs(60);
+    std::fs::File::options()
+        .write(true)
+        .open(&bad)
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    send(
+        &s,
+        post("/api/sources", serde_json::json!({ "path": source })),
+    )
+    .await;
+    wait_for("inbox", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["status"] == "new")
+    })
+    .await;
+    send(
+        &s,
+        post("/api/import", serde_json::json!({ "paths": [bad] })),
+    )
+    .await;
+    wait_for("job to fail", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["state"] == "failed")
+    })
+    .await;
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    assert_eq!(clips, serde_json::json!([]));
+    // No stray copy left in the library.
+    let leftovers = std::fs::read_dir(s.core.library.clips_dir().join("Game"))
+        .map(|d| d.count())
+        .unwrap_or(0);
+    assert_eq!(leftovers, 0);
+    assert!(bad.exists());
 }

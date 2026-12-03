@@ -1,27 +1,34 @@
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use axum::{
-    extract::{Request, State},
+    extract::{Path as UrlPath, Query, Request, State},
     http::{header, HeaderName, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::get,
+    response::{
+        sse::{Event as SseEvent, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
+    routing::{delete, get, post},
     Json, Router,
 };
-use serde::Serialize;
+use futures_util::{Stream, StreamExt};
+use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use tokio_stream::wrappers::BroadcastStream;
 use tower_http::{
     cors::{AllowOrigin, CorsLayer},
     services::{ServeDir, ServeFile},
 };
 
-use crate::token;
+use crate::app::{Core, Event};
+use crate::{inbox, jobs, token};
 
 pub const TOKEN_HEADER: &str = "x-blackbox-token";
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Config {
-    /// Folder of clip cache bundles (one subfolder per clip).
-    pub media_dir: PathBuf,
     /// Built UI to serve at `/`. The desktop shell leaves this empty because
     /// the webview loads the UI itself.
     pub ui_dir: Option<PathBuf>,
@@ -29,30 +36,59 @@ pub struct Config {
     /// webview or the Vite dev server.
     pub allowed_origins: Vec<String>,
     pub token: String,
+    /// Test clips for the M0 sync spike page, served at `/media/fixtures`.
+    pub fixtures_dir: Option<PathBuf>,
 }
 
-/// Bind to a random free port on loopback only.
+/// Bind to a free port on loopback only.
 pub fn bind_local(port: u16) -> std::io::Result<std::net::TcpListener> {
     let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
     listener.set_nonblocking(true)?;
     Ok(listener)
 }
 
-pub async fn serve(listener: std::net::TcpListener, config: Config) -> std::io::Result<()> {
+pub async fn serve(
+    listener: std::net::TcpListener,
+    core: Arc<Core>,
+    config: Config,
+) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::from_std(listener)?;
-    axum::serve(listener, router(config)).await
+    axum::serve(listener, router(core, config)).await
 }
 
-pub fn router(config: Config) -> Router {
+type AppState = Arc<Core>;
+
+pub fn router(core: Arc<Core>, config: Config) -> Router {
+    let mut media =
+        Router::new().nest_service("/media/cache", ServeDir::new(core.library.cache_root()));
+    if let Some(dir) = &config.fixtures_dir {
+        media = media.nest_service("/media/fixtures", ServeDir::new(dir));
+    }
+
     let protected = Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/fixtures", get(list_fixtures))
-        .nest_service("/media", ServeDir::new(&config.media_dir))
+        .route("/api/library", get(library_info))
+        .route("/api/games", get(games))
+        .route("/api/clips", get(clips))
+        .route("/api/clips/{id}", get(clip))
+        .route("/api/sources", get(sources).post(add_source))
+        .route("/api/sources/pick", post(pick_source))
+        .route("/api/sources/{id}", delete(remove_source))
+        .route("/api/inbox", get(inbox_list))
+        .route("/api/inbox/rescan", post(rescan))
+        .route("/api/import", post(import))
+        .route("/api/jobs", get(job_list))
+        .route("/api/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/events", get(events))
+        .route("/api/timing", post(timing))
+        .with_state(core.clone())
+        .merge(media)
         .layer(middleware::from_fn_with_state(
             config.token.clone(),
             require_token,
         ))
-        .with_state(config.clone());
+        .layer(axum::Extension(config.fixtures_dir.clone()));
 
     let origins: Vec<HeaderValue> = config
         .allowed_origins
@@ -88,9 +124,9 @@ pub fn router(config: Config) -> Router {
 }
 
 /// Reject API and media requests without the per-launch token. Media elements
-/// cannot set headers, so the token may also come as a `t` query parameter.
+/// and EventSource cannot set headers, so the token may also come as a `t`
+/// query parameter.
 async fn require_token(State(expected): State<String>, req: Request, next: Next) -> Response {
-    // CORS preflights carry no token; the CORS layer answers them.
     if req.method() == Method::OPTIONS {
         return next.run(req).await;
     }
@@ -110,14 +146,36 @@ async fn require_token(State(expected): State<String>, req: Request, next: Next)
     }
 }
 
+struct ApiError(StatusCode, String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(serde_json::json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<rusqlite::Error> for ApiError {
+    fn from(e: rusqlite::Error) -> Self {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+
+type ApiResult<T> = Result<Json<T>, ApiError>;
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+
 #[derive(Serialize, Debug, PartialEq)]
 pub struct Fixture {
     pub name: String,
     pub tracks: usize,
 }
 
-async fn list_fixtures(State(config): State<Config>) -> Json<Vec<Fixture>> {
-    Json(find_fixtures(&config.media_dir))
+async fn list_fixtures(
+    axum::Extension(dir): axum::Extension<Option<PathBuf>>,
+) -> Json<Vec<Fixture>> {
+    Json(dir.map(|d| find_fixtures(&d)).unwrap_or_default())
 }
 
 /// Cache bundles in `dir`: subfolders holding `proxy.mp4` and `a0.m4a`,
@@ -142,4 +200,361 @@ pub fn find_fixtures(dir: &Path) -> Vec<Fixture> {
         .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LibraryInfo {
+    root: String,
+    clip_count: i64,
+    size_bytes: i64,
+    can_pick_folders: bool,
+}
+
+async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
+    let (clip_count, size_bytes) = core.db(|c| {
+        c.query_row(
+            "select count(*), coalesce(sum(size_bytes), 0) from clip",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+    })?;
+    Ok(Json(LibraryInfo {
+        root: core.library.root.to_string_lossy().into_owned(),
+        clip_count,
+        size_bytes,
+        can_pick_folders: core.folder_picker.is_some(),
+    }))
+}
+
+#[derive(Serialize)]
+struct Game {
+    id: i64,
+    name: String,
+    count: i64,
+}
+
+async fn games(State(core): State<AppState>) -> ApiResult<Vec<Game>> {
+    Ok(Json(core.db(|c| {
+        c.prepare(
+            "select g.id, g.name, count(c.id) from game g join clip c on c.game_id = g.id
+             group by g.id order by g.name collate nocase",
+        )?
+        .query_map([], |r| {
+            Ok(Game {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                count: r.get(2)?,
+            })
+        })?
+        .collect()
+    })?))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipSummary {
+    id: i64,
+    name: String,
+    game_id: i64,
+    game: String,
+    duration_ms: Option<i64>,
+    width: Option<i64>,
+    height: Option<i64>,
+    fps: Option<f64>,
+    video_codec: Option<String>,
+    recorded_at: Option<String>,
+    added_at: String,
+    favourite: bool,
+    size_bytes: Option<i64>,
+    cache_ready: bool,
+}
+
+const CLIP_COLUMNS: &str =
+    "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
+    c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready";
+
+fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
+    Ok(ClipSummary {
+        id: r.get(0)?,
+        name: r.get(1)?,
+        game_id: r.get(2)?,
+        game: r.get(3)?,
+        duration_ms: r.get(4)?,
+        width: r.get(5)?,
+        height: r.get(6)?,
+        fps: r.get(7)?,
+        video_codec: r.get(8)?,
+        recorded_at: r.get(9)?,
+        added_at: r.get(10)?,
+        favourite: r.get::<_, i64>(11)? != 0,
+        size_bytes: r.get(12)?,
+        cache_ready: r.get::<_, i64>(13)? != 0,
+    })
+}
+
+#[derive(Deserialize)]
+struct ClipQuery {
+    game: Option<i64>,
+    sort: Option<String>,
+}
+
+async fn clips(
+    State(core): State<AppState>,
+    Query(q): Query<ClipQuery>,
+) -> ApiResult<Vec<ClipSummary>> {
+    let order = match q.sort.as_deref() {
+        Some("recorded") => "coalesce(c.recorded_at, c.added_at) desc",
+        Some("name") => "c.name collate nocase",
+        _ => "c.added_at desc, c.id desc",
+    };
+    let sql = format!(
+        "select {CLIP_COLUMNS} from clip c join game g on g.id = c.game_id
+         where (?1 is null or c.game_id = ?1) order by {order}"
+    );
+    Ok(Json(core.db(|c| {
+        c.prepare(&sql)?.query_map([q.game], clip_row)?.collect()
+    })?))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Track {
+    idx: i64,
+    label: String,
+    codec: Option<String>,
+    channels: Option<i64>,
+    gain: f64,
+    muted: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipDetail {
+    #[serde(flatten)]
+    summary: ClipSummary,
+    notes: String,
+    container: Option<String>,
+    file_path: String,
+    tracks: Vec<Track>,
+}
+
+async fn clip(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> Result<Json<ClipDetail>, ApiError> {
+    let detail = core.db(|c| {
+        let sql = format!(
+            "select {CLIP_COLUMNS}, c.notes, c.container, c.file_path from clip c
+             join game g on g.id = c.game_id where c.id = ?1"
+        );
+        let Some((summary, notes, container, file_path)) = c
+            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(14)?, r.get::<_, Option<String>>(15)?, r.get::<_, String>(16)?)))
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let tracks = c
+            .prepare("select idx, label, codec, channels, gain, muted from audio_track where clip_id = ?1 order by idx")?
+            .query_map([id], |r| {
+                Ok(Track {
+                    idx: r.get(0)?,
+                    label: r.get(1)?,
+                    codec: r.get(2)?,
+                    channels: r.get(3)?,
+                    gain: r.get(4)?,
+                    muted: r.get::<_, i64>(5)? != 0,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(Some(ClipDetail {
+            summary,
+            notes: notes.unwrap_or_default(),
+            container,
+            file_path,
+            tracks,
+        }))
+    })?;
+    detail
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))
+}
+
+#[derive(Serialize)]
+struct Source {
+    id: i64,
+    path: String,
+    exists: bool,
+}
+
+async fn sources(State(core): State<AppState>) -> ApiResult<Vec<Source>> {
+    Ok(Json(
+        core.source_paths()
+            .into_iter()
+            .map(|(id, p)| Source {
+                id,
+                exists: p.is_dir(),
+                path: p.to_string_lossy().into_owned(),
+            })
+            .collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct NewSource {
+    path: String,
+}
+
+fn add_source_path(core: &Core, path: &Path) -> Result<(), ApiError> {
+    if !path.is_absolute() {
+        return Err(bad("use a full folder path"));
+    }
+    if !path.is_dir() {
+        return Err(bad("folder not found"));
+    }
+    let lib = std::fs::canonicalize(&core.library.root).unwrap_or(core.library.root.clone());
+    let canon = std::fs::canonicalize(path).unwrap_or(path.to_path_buf());
+    if canon.starts_with(&lib) || lib.starts_with(&canon) {
+        return Err(bad(
+            "a source folder cannot contain or be inside the library",
+        ));
+    }
+    let p = path.to_string_lossy().into_owned();
+    core.db(|c| c.execute("insert or ignore into source (path) values (?1)", [p]))?;
+    core.rescan.notify_one();
+    core.emit(Event::Inbox);
+    Ok(())
+}
+
+async fn add_source(
+    State(core): State<AppState>,
+    Json(body): Json<NewSource>,
+) -> ApiResult<serde_json::Value> {
+    add_source_path(&core, Path::new(body.path.trim()))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn pick_source(State(core): State<AppState>) -> ApiResult<serde_json::Value> {
+    let Some(picker) = core.folder_picker.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "no folder dialog here".into(),
+        ));
+    };
+    let picked = tokio::task::spawn_blocking(move || picker())
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(p) = &picked {
+        add_source_path(&core, p)?;
+    }
+    Ok(Json(serde_json::json!({ "added": picked.is_some() })))
+}
+
+async fn remove_source(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    core.db(|c| c.execute("delete from source where id = ?1", [id]))?;
+    core.rescan.notify_one();
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn inbox_list(State(core): State<AppState>) -> Json<Vec<inbox::InboxEntry>> {
+    Json(inbox::entries(&core))
+}
+
+async fn rescan(State(core): State<AppState>) -> Json<serde_json::Value> {
+    core.rescan.notify_one();
+    Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct ImportRequest {
+    paths: Vec<String>,
+}
+
+/// Queue imports for inbox files. Only paths currently listed as new are
+/// accepted, so the API cannot be used to copy arbitrary files.
+async fn import(
+    State(core): State<AppState>,
+    Json(req): Json<ImportRequest>,
+) -> ApiResult<serde_json::Value> {
+    let listed = inbox::entries(&core);
+    let mut queued = 0;
+    for path in &req.paths {
+        let Some(entry) = listed.iter().find(|e| &e.path == path) else {
+            return Err(bad(format!("not in the inbox: {path}")));
+        };
+        if entry.status != inbox::Status::New && entry.status != inbox::Status::Error {
+            continue;
+        }
+        jobs::enqueue(
+            &core,
+            &jobs::JobKind::Import {
+                path: entry.path.clone(),
+                game: entry.game.clone(),
+            },
+        )?;
+        queued += 1;
+    }
+    core.emit(Event::Inbox);
+    Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+async fn job_list(State(core): State<AppState>) -> Json<Vec<jobs::JobView>> {
+    Json(jobs::list(&core))
+}
+
+async fn cancel_job(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    Ok(Json(serde_json::json!({ "ok": jobs::cancel(&core, id) })))
+}
+
+async fn events(
+    State(core): State<AppState>,
+) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let stream = BroadcastStream::new(core.events.subscribe()).filter_map(|e| async move {
+        // A lagged receiver missed events; tell the UI to refetch everything.
+        let name = match e {
+            Ok(Event::Jobs) => "jobs",
+            Ok(Event::Inbox) => "inbox",
+            Ok(Event::Library) => "library",
+            Err(_) => "all",
+        };
+        Some(Ok(SseEvent::default().event(name).data("")))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+#[derive(Deserialize)]
+struct Timing {
+    name: String,
+    ms: f64,
+}
+
+/// The UI reports how long things took; we keep a plain log in the library.
+async fn timing(State(core): State<AppState>, Json(t): Json<Timing>) -> Json<serde_json::Value> {
+    let name: String = t
+        .name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(40)
+        .collect();
+    let line = format!("{} {} {:.0}ms\n", crate::app::now(), name, t.ms);
+    eprint!("timing: {line}");
+    let path = core.library.root.join("logs").join("timing.log");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = f.write_all(line.as_bytes());
+    }
+    Json(serde_json::json!({ "ok": true }))
 }

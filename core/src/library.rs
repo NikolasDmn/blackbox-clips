@@ -1,0 +1,161 @@
+//! The library folder: database, imported originals, rebuildable cache and
+//! exports. Everything lives under one root so the folder can be moved.
+
+use std::path::{Path, PathBuf};
+
+#[derive(Clone, Debug)]
+pub struct Library {
+    pub root: PathBuf,
+}
+
+impl Library {
+    pub fn open(root: impl Into<PathBuf>) -> std::io::Result<Self> {
+        let lib = Self { root: root.into() };
+        for dir in [
+            lib.clips_dir(),
+            lib.cache_root(),
+            lib.tmp_dir(),
+            lib.exports_dir(),
+        ] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(lib)
+    }
+
+    pub fn db_path(&self) -> PathBuf {
+        self.root.join("blackbox.db")
+    }
+    pub fn clips_dir(&self) -> PathBuf {
+        self.root.join("clips")
+    }
+    pub fn cache_root(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+    pub fn cache_dir(&self, clip_id: i64) -> PathBuf {
+        self.cache_root().join(clip_id.to_string())
+    }
+    pub fn tmp_dir(&self) -> PathBuf {
+        self.root.join("tmp")
+    }
+    pub fn exports_dir(&self) -> PathBuf {
+        self.root.join("exports")
+    }
+
+    /// Absolute path for a path stored relative to the library.
+    pub fn resolve(&self, relative: &str) -> PathBuf {
+        self.root.join(relative)
+    }
+
+    /// Path relative to the library, with forward slashes, for the database.
+    pub fn relative(&self, path: &Path) -> Option<String> {
+        let rel = path.strip_prefix(&self.root).ok()?;
+        Some(
+            rel.components()
+                .map(|c| c.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+}
+
+/// Library location: `BLACKBOX_LIBRARY` if set, else "Blackbox Clips" in the
+/// user's Videos folder (or home folder).
+pub fn default_root() -> PathBuf {
+    if let Some(dir) = std::env::var_os("BLACKBOX_LIBRARY") {
+        return dir.into();
+    }
+    dirs::video_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Blackbox Clips")
+}
+
+/// A file or folder name that is safe on Windows and Linux: keeps letters
+/// (any script), digits, spaces, dots, dashes and underscores, and trims it.
+pub fn safe_name(name: &str) -> String {
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+        "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut out = cleaned.trim().trim_end_matches('.').trim().to_string();
+    if out.chars().count() > 80 {
+        out = out.chars().take(80).collect::<String>().trim().to_string();
+    }
+    if out.is_empty() {
+        out = "clip".into();
+    }
+    if RESERVED
+        .iter()
+        .any(|r| r.eq_ignore_ascii_case(out.split('.').next().unwrap_or("")))
+    {
+        out.insert(0, '_');
+    }
+    out
+}
+
+/// `dir/stem.ext`, or `dir/stem (2).ext` and so on if that is taken.
+pub fn free_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let name = |n: u32| {
+        let base = if n == 1 {
+            stem.to_string()
+        } else {
+            format!("{stem} ({n})")
+        };
+        if ext.is_empty() {
+            base
+        } else {
+            format!("{base}.{ext}")
+        }
+    };
+    (1..)
+        .map(|n| dir.join(name(n)))
+        .find(|p| !p.exists())
+        .expect("unbounded search")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safe_names() {
+        assert_eq!(safe_name("Valorant"), "Valorant");
+        assert_eq!(safe_name("Clip: ace / 5k?"), "Clip_ ace _ 5k_");
+        assert_eq!(safe_name("  trailing dot. "), "trailing dot");
+        assert_eq!(safe_name("CON"), "_CON");
+        assert_eq!(safe_name("nul.txt"), "_nul.txt");
+        assert_eq!(safe_name("Ålesund örnek 東京"), "Ålesund örnek 東京");
+        assert_eq!(safe_name("???"), "___");
+        assert_eq!(safe_name(""), "clip");
+        assert_eq!(safe_name(&"x".repeat(200)).len(), 80);
+    }
+
+    #[test]
+    fn free_paths_do_not_collide() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = free_path(dir.path(), "clip", "mp4");
+        assert_eq!(a.file_name().unwrap(), "clip.mp4");
+        std::fs::write(&a, b"").unwrap();
+        let b = free_path(dir.path(), "clip", "mp4");
+        assert_eq!(b.file_name().unwrap(), "clip (2).mp4");
+    }
+
+    #[test]
+    fn relative_paths_use_forward_slashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let p = lib.clips_dir().join("Valorant").join("1_ace.mp4");
+        assert_eq!(lib.relative(&p).unwrap(), "clips/Valorant/1_ace.mp4");
+        assert_eq!(lib.resolve("clips/Valorant/1_ace.mp4"), p);
+    }
+}
