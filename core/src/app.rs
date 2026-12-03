@@ -1,0 +1,141 @@
+//! Shared core state: library, database, ffmpeg tools, job queue and events.
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use tokio::sync::{broadcast, Notify};
+
+use crate::inbox::InboxEntry;
+use crate::library::Library;
+use crate::media::Tools;
+
+/// Something the UI should refetch. Sent over server-sent events.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Event {
+    Jobs,
+    Inbox,
+    Library,
+}
+
+pub type FolderPicker = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+
+pub struct Core {
+    pub library: Library,
+    db: Mutex<Connection>,
+    pub tools: Tools,
+    pub events: broadcast::Sender<Event>,
+    pub(crate) work: Notify,
+    pub(crate) rescan: Notify,
+    pub(crate) cancelled: Mutex<HashSet<i64>>,
+    pub(crate) inbox: RwLock<Vec<InboxEntry>>,
+    /// Native folder dialog, only in the desktop shell.
+    pub folder_picker: Option<FolderPicker>,
+}
+
+pub fn now() -> String {
+    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+impl Core {
+    pub fn open(
+        library: Library,
+        tools: Tools,
+        folder_picker: Option<FolderPicker>,
+    ) -> rusqlite::Result<Arc<Self>> {
+        let conn = crate::db::open(&library.db_path())?;
+        // Jobs that were running when the app stopped start again. Partial
+        // copies in tmp/ are useless now.
+        conn.execute(
+            "update job set state = 'queued', progress = 0, updated_at = ?1 where state = 'running'",
+            [now()],
+        )?;
+        if let Ok(entries) = std::fs::read_dir(library.tmp_dir()) {
+            for e in entries.flatten() {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        let (events, _) = broadcast::channel(64);
+        Ok(Arc::new(Self {
+            library,
+            db: Mutex::new(conn),
+            tools,
+            events,
+            work: Notify::new(),
+            rescan: Notify::new(),
+            cancelled: Mutex::new(HashSet::new()),
+            inbox: RwLock::new(Vec::new()),
+            folder_picker,
+        }))
+    }
+
+    /// Run `f` with the database. Keep it short: it holds a lock.
+    pub fn db<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
+        f(&conn)
+    }
+
+    pub fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+    }
+
+    /// Start the job workers and the source folder watcher.
+    pub fn start(self: &Arc<Self>, workers: usize) {
+        for _ in 0..workers.max(1) {
+            let core = self.clone();
+            tokio::spawn(async move { crate::jobs::worker(core).await });
+        }
+        let core = self.clone();
+        tokio::spawn(async move { crate::inbox::watch(core).await });
+    }
+
+    /// Rescan source folders now.
+    pub fn rescan(&self) {
+        self.rescan.notify_one();
+    }
+
+    pub fn setting(&self, key: &str) -> Option<String> {
+        self.db(|c| {
+            c.query_row("select value from setting where key = ?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()
+        })
+        .ok()
+        .flatten()
+    }
+
+    pub fn source_paths(&self) -> Vec<(i64, PathBuf)> {
+        self.db(|c| {
+            c.prepare("select id, path from source order by path")?
+                .query_map([], |r| {
+                    Ok((r.get(0)?, PathBuf::from(r.get::<_, String>(1)?)))
+                })?
+                .collect()
+        })
+        .unwrap_or_default()
+    }
+
+    pub fn game_id(&self, name: &str) -> rusqlite::Result<i64> {
+        self.db(|c| {
+            c.execute("insert or ignore into game (name) values (?1)", [name])?;
+            c.query_row("select id from game where name = ?1", [name], |r| r.get(0))
+        })
+    }
+
+    pub fn clip_with_hash(&self, hash: &str) -> Option<i64> {
+        self.db(|c| {
+            c.query_row(
+                "select id from clip where content_hash = ?1 or original_hash = ?1",
+                params![hash],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+    }
+}

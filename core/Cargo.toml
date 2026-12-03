@@ -12,6 +12,14 @@ tower-http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 getrandom.workspace = true
+rusqlite = { version = "0.43", features = ["bundled"] }
+blake3 = "1"
+notify = "9"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+thiserror = "2"
+dirs = "6"
+tokio-stream = { version = "0.1", features = ["sync"] }
+futures-util = { version = "0.3", default-features = false }
 
 [dev-dependencies]
 http-body-util = "0.1"

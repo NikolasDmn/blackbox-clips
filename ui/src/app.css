@@ -38,17 +38,23 @@ input {
   color: inherit;
 }
 
-button {
+button,
+a.button {
+  display: inline-block;
+  text-decoration: none;
+  color: var(--text);
   background: var(--raised);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius);
   padding: 4px 12px;
   cursor: pointer;
 }
-button:hover {
+button:hover,
+a.button:hover {
   border-color: var(--muted);
 }
-button.primary {
+button.primary,
+a.button.primary {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -79,7 +85,8 @@ input[type='range'] {
   font-family: var(--mono);
 }
 
-/* A panel with its title set into the top border. */
+/* A panel with its title set into the top border. Scroll inside a child
+   (.scroll), never the panel itself, or the title gets clipped. */
 .panel {
   position: relative;
   border: 1px solid var(--line);
@@ -95,4 +102,10 @@ input[type='range'] {
   background: var(--bg);
   color: var(--muted);
   font-size: 12px;
+}
+
+.panel > .scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
 }

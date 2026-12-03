@@ -1,14 +1,16 @@
 //! Serves the core and the built UI to a normal browser. This is the Docker
-//! shell later, and for the M0 spike it is the browser fallback.
+//! shell later, and the browser fallback now.
 //!
-//! Usage: blackbox-server [--media DIR] [--ui DIR] [--port N] [--allow-origin URL]...
+//! Usage: blackbox-server [--library DIR] [--ui DIR | --no-ui] [--fixtures DIR]
+//!                        [--port N] [--allow-origin URL]...
 
 use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let mut media = PathBuf::from("fixtures");
+    let mut library = blackbox_core::library::default_root();
     let mut ui = Some(PathBuf::from("ui/dist"));
+    let mut fixtures = None;
     let mut port = 0u16;
     let mut origins = Vec::new();
 
@@ -19,30 +21,39 @@ async fn main() -> std::io::Result<()> {
                 .unwrap_or_else(|| usage(&format!("{arg} needs a value")))
         };
         match arg.as_str() {
-            "--media" => media = value().into(),
+            "--library" => library = value().into(),
             "--ui" => ui = Some(value().into()),
             "--no-ui" => ui = None,
+            "--fixtures" | "--media" => fixtures = Some(PathBuf::from(value())),
             "--port" => port = value().parse().unwrap_or_else(|_| usage("bad --port")),
             "--allow-origin" => origins.push(value()),
             _ => usage(&format!("unknown argument {arg}")),
         }
     }
 
+    let library = blackbox_core::Library::open(library)?;
+    let core = blackbox_core::Core::open(library, blackbox_core::media::Tools::locate(), None)
+        .map_err(std::io::Error::other)?;
+    core.start(2);
+
     let token = blackbox_core::token::generate();
     let listener = blackbox_core::bind_local(port)?;
     let addr = listener.local_addr()?;
+    println!("Library: {}", core.library.root.display());
     println!("Blackbox Clips core on http://{addr}/?t={token}");
 
     let config = blackbox_core::Config {
-        media_dir: media,
         ui_dir: ui,
         allowed_origins: origins,
         token,
+        fixtures_dir: fixtures,
     };
-    blackbox_core::serve(listener, config).await
+    blackbox_core::serve(listener, core, config).await
 }
 
 fn usage(msg: &str) -> ! {
-    eprintln!("{msg}\nusage: blackbox-server [--media DIR] [--ui DIR | --no-ui] [--port N] [--allow-origin URL]...");
+    eprintln!(
+        "{msg}\nusage: blackbox-server [--library DIR] [--ui DIR | --no-ui] [--fixtures DIR] [--port N] [--allow-origin URL]..."
+    );
     std::process::exit(2)
 }

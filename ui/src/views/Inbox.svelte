@@ -1,0 +1,402 @@
+<script lang="ts">
+  import { api, type InboxEntry, type InboxStatus } from '../lib/api';
+  import { bytes, date } from '../lib/format';
+  import Header from '../lib/Header.svelte';
+  import { store } from '../lib/store.svelte';
+
+  let selected = $state(new Set<string>());
+  let game = $state<string | null>(null);
+  let showImported = $state(false);
+  let newPath = $state('');
+  let message = $state('');
+  let busy = $state(false);
+
+  const games = $derived.by(() => {
+    const counts = new Map<string, number>();
+    for (const e of store.inbox) if (e.status === 'new') counts.set(e.game, (counts.get(e.game) ?? 0) + 1);
+    return [...counts].sort((a, b) => a[0].localeCompare(b[0]));
+  });
+
+  const importedCount = $derived(store.inbox.filter((e) => e.status === 'imported').length);
+
+  const rows = $derived(
+    store.inbox
+      .filter((e) => showImported || e.status !== 'imported')
+      .filter((e) => game === null || e.game === game)
+      .sort((a, b) => b.mtimeMs - a.mtimeMs),
+  );
+
+  const selectable = (e: InboxEntry) => e.status === 'new' || e.status === 'error';
+
+  // Drop selections that are no longer importable.
+  $effect(() => {
+    const ok = new Set(store.inbox.filter(selectable).map((e) => e.path));
+    const kept = [...selected].filter((p) => ok.has(p));
+    if (kept.length !== selected.size) selected = new Set(kept);
+  });
+
+  const chosen = $derived(store.inbox.filter((e) => selected.has(e.path)));
+  const chosenBytes = $derived(chosen.reduce((n, e) => n + e.size, 0));
+  const visibleSelectable = $derived(rows.filter(selectable));
+  const allChecked = $derived(visibleSelectable.length > 0 && visibleSelectable.every((e) => selected.has(e.path)));
+
+  function toggle(path: string) {
+    const next = new Set(selected);
+    if (next.has(path)) next.delete(path);
+    else next.add(path);
+    selected = next;
+  }
+
+  function toggleAll() {
+    const next = new Set(selected);
+    for (const e of visibleSelectable) {
+      if (allChecked) next.delete(e.path);
+      else next.add(e.path);
+    }
+    selected = next;
+  }
+
+  async function run(f: () => Promise<unknown>) {
+    busy = true;
+    message = '';
+    try {
+      await f();
+    } catch (e) {
+      message = e instanceof Error ? e.message : String(e);
+    } finally {
+      busy = false;
+      void store.refreshInbox();
+    }
+  }
+
+  const importSelected = () =>
+    run(async () => {
+      const { queued } = await api.importPaths([...selected]);
+      selected = new Set();
+      message = `${queued} clip${queued === 1 ? '' : 's'} queued for import.`;
+    });
+
+  const addTyped = () =>
+    run(async () => {
+      await api.addSource(newPath);
+      newPath = '';
+    });
+
+  const pick = () => run(() => api.pickSource());
+
+  const STATUS: Record<InboxStatus, string> = {
+    recording: 'still recording',
+    checking: 'checking',
+    new: 'new',
+    importing: 'importing',
+    imported: 'in library',
+    error: 'error',
+  };
+</script>
+
+<div class="app">
+  <Header back />
+
+  <div class="body">
+    <div class="top">
+      <h1>Inbox</h1>
+      <span class="pill">{store.newCount} new</span>
+      <div class="grow"></div>
+      <button onclick={() => run(() => api.rescan())} disabled={busy}>Rescan</button>
+    </div>
+
+    <section class="panel sources">
+      <span class="title">Watched folders</span>
+      {#each store.sources as s (s.id)}
+        <div class="source">
+          <span class="mono path" class:missing={!s.exists}>{s.path}</span>
+          {#if !s.exists}<span class="warn small">not found</span>{/if}
+          <button class="small" onclick={() => run(() => api.removeSource(s.id))}>Remove</button>
+        </div>
+      {:else}
+        <p class="muted small">
+          Add the folder your recorder saves to. Each folder inside it is treated as a game, and files directly in it go
+          to Unsorted.
+        </p>
+      {/each}
+      <form
+        class="add"
+        onsubmit={(e) => {
+          e.preventDefault();
+          if (newPath.trim()) void addTyped();
+        }}
+      >
+        {#if store.library?.canPickFolders}
+          <button type="button" class="primary" onclick={pick} disabled={busy}>Add folder…</button>
+          <span class="muted small">or type a path</span>
+        {/if}
+        <input class="mono" type="text" placeholder="/path/to/clips" bind:value={newPath} aria-label="Folder path" />
+        <button type="submit" disabled={busy || !newPath.trim()}>Add</button>
+      </form>
+    </section>
+
+    {#if message}
+      <div class="message mono">{message}</div>
+    {/if}
+
+    <div class="filters">
+      <button class="chip" class:on={game === null} onclick={() => (game = null)}>All games</button>
+      {#each games as [name, count] (name)}
+        <button class="chip" class:on={game === name} onclick={() => (game = name)}>
+          {name} <span class="mono">{count}</span>
+        </button>
+      {/each}
+      <div class="grow"></div>
+      {#if importedCount > 0}
+        <label class="muted small check">
+          <input type="checkbox" bind:checked={showImported} /> Show {importedCount} already in library
+        </label>
+      {/if}
+    </div>
+
+    <section class="panel table-wrap">
+      <span class="title">Files</span>
+      <div class="scroll">
+        <table>
+          <thead>
+            <tr>
+              <th class="tick">
+                <input
+                  type="checkbox"
+                  checked={allChecked}
+                  onchange={toggleAll}
+                  aria-label="Select all"
+                  disabled={visibleSelectable.length === 0}
+                />
+              </th>
+              <th>File</th>
+              <th>Game</th>
+              <th>Modified</th>
+              <th class="num">Size</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each rows as e (e.path)}
+              <tr class:dim={!selectable(e)} onclick={() => selectable(e) && toggle(e.path)}>
+                <td class="tick">
+                  <input
+                    type="checkbox"
+                    checked={selected.has(e.path)}
+                    disabled={!selectable(e)}
+                    onclick={(ev) => ev.stopPropagation()}
+                    onchange={() => toggle(e.path)}
+                    aria-label="Select {e.name}"
+                  />
+                </td>
+                <td class="file" title={e.path}>{e.name}</td>
+                <td>{e.game}</td>
+                <td class="mono small">{date(e.mtimeMs)}</td>
+                <td class="mono small num">{bytes(e.size)}</td>
+                <td class="mono small status {e.status}" title={e.error ?? ''}>{STATUS[e.status]}</td>
+              </tr>
+            {:else}
+              <tr>
+                <td colspan="6" class="muted empty">
+                  {store.sources.length ? 'No new clips.' : 'No folders watched yet.'}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div class="actions">
+      <span class="muted small">
+        {chosen.length} selected · {bytes(chosenBytes)}. Clips are copied into the library; the originals stay where
+        they are.
+      </span>
+      <div class="grow"></div>
+      <button class="primary" onclick={importSelected} disabled={busy || chosen.length === 0}>
+        Import {chosen.length || ''} clip{chosen.length === 1 ? '' : 's'}
+      </button>
+    </div>
+  </div>
+</div>
+
+<style>
+  .app {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  .body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding: 6px 24px 16px;
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 22px;
+  }
+  .pill {
+    background: rgba(111, 211, 180, 0.14);
+    color: #b9ecda;
+    border-radius: var(--radius);
+    padding: 2px 10px;
+    font-size: 13px;
+  }
+  .grow {
+    flex: 1;
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .small {
+    font-size: 12px;
+  }
+  .warn {
+    color: var(--warn);
+  }
+  .sources {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .source {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .path {
+    font-size: 13px;
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .path.missing {
+    color: var(--muted);
+  }
+  .add {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-top: 4px;
+  }
+  .add input {
+    flex: 1;
+    max-width: 480px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 4px 8px;
+    font-size: 13px;
+  }
+  .small:is(button) {
+    padding: 1px 8px;
+    font-size: 12px;
+  }
+  .message {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .chip {
+    padding: 3px 12px;
+    font-size: 13px;
+  }
+  .chip.on {
+    border-color: var(--accent);
+    color: #b9ecda;
+  }
+  .chip .mono {
+    color: var(--muted);
+    margin-left: 4px;
+    font-size: 12px;
+  }
+  .check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .table-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    padding-top: 12px;
+  }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  th {
+    text-align: left;
+    color: var(--muted);
+    font-weight: 500;
+    font-size: 12px;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  tr:last-child td {
+    border-bottom: 0;
+  }
+  tbody tr:not(.dim) {
+    cursor: pointer;
+  }
+  tbody tr:not(.dim):hover {
+    background: var(--raised);
+  }
+  tr.dim td {
+    color: var(--muted);
+  }
+  .tick {
+    width: 28px;
+  }
+  input[type='checkbox'] {
+    accent-color: var(--accent);
+  }
+  .file {
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .num {
+    text-align: right;
+  }
+  .status.new {
+    color: var(--accent);
+  }
+  .status.error {
+    color: var(--bad);
+  }
+  .status.importing,
+  .status.recording {
+    color: var(--warn);
+  }
+  .empty {
+    text-align: center;
+    padding: 24px;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+</style>

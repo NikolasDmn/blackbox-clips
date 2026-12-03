@@ -1,0 +1,475 @@
+//! Persisted background jobs: import a file, then build its cache bundle.
+//! A small pool of workers takes queued jobs one at a time.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::app::{now, Core, Event};
+use crate::copy::{verified_copy, CopyError};
+use crate::library::{free_path, safe_name};
+use crate::media::{self, MediaError};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobKind {
+    /// Copy a file from a source folder into the library. Never touches the
+    /// original.
+    Import { path: String, game: String },
+    /// Build proxy video, one audio file per track and a thumbnail.
+    BuildCache { clip_id: i64 },
+}
+
+impl JobKind {
+    fn name(&self) -> &'static str {
+        match self {
+            JobKind::Import { .. } => "import",
+            JobKind::BuildCache { .. } => "build_cache",
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JobView {
+    pub id: i64,
+    pub kind: String,
+    pub label: String,
+    pub state: String,
+    pub progress: f64,
+    pub error: Option<String>,
+    pub updated_at: String,
+}
+
+pub fn enqueue(core: &Core, job: &JobKind) -> rusqlite::Result<i64> {
+    let payload = serde_json::to_string(job).expect("job serializes");
+    let id = core.db(|c| {
+        let t = now();
+        c.execute(
+            "insert into job (kind, payload, created_at, updated_at) values (?1, ?2, ?3, ?3)",
+            params![job.name(), payload, t],
+        )?;
+        Ok(c.last_insert_rowid())
+    })?;
+    core.work.notify_waiters();
+    core.work.notify_one();
+    core.emit(Event::Jobs);
+    Ok(id)
+}
+
+/// Paths with an import queued or running, so the inbox can show them.
+pub fn pending_imports(core: &Core) -> Vec<String> {
+    core.db(|c| {
+        c.prepare(
+            "select payload from job where kind = 'import' and state in ('queued', 'running')",
+        )?
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<Vec<_>, _>>()
+    })
+    .unwrap_or_default()
+    .into_iter()
+    .filter_map(|p| match serde_json::from_str(&p) {
+        Ok(JobKind::Import { path, .. }) => Some(path),
+        _ => None,
+    })
+    .collect()
+}
+
+/// Active jobs plus the most recent finished ones.
+pub fn list(core: &Core) -> Vec<JobView> {
+    core.db(|c| {
+        c.prepare(
+            "select * from (
+               select id, payload, state, progress, error, updated_at from job
+               where state in ('queued', 'running')
+               union all
+               select * from (select id, payload, state, progress, error, updated_at from job
+                 where state not in ('queued', 'running') order by updated_at desc limit 20)
+             ) order by id desc",
+        )?
+        .query_map([], |r| {
+            let payload: String = r.get(1)?;
+            let (kind, label) = match serde_json::from_str::<JobKind>(&payload) {
+                Ok(JobKind::Import { path, .. }) => (
+                    "import".to_string(),
+                    Path::new(&path)
+                        .file_name()
+                        .map(|f| f.to_string_lossy().into_owned())
+                        .unwrap_or(path),
+                ),
+                Ok(JobKind::BuildCache { clip_id }) => (
+                    "build_cache".to_string(),
+                    c.query_row("select name from clip where id = ?1", [clip_id], |r| {
+                        r.get(0)
+                    })
+                    .unwrap_or_else(|_| format!("clip {clip_id}")),
+                ),
+                Err(_) => ("unknown".to_string(), String::new()),
+            };
+            Ok(JobView {
+                id: r.get(0)?,
+                kind,
+                label,
+                state: r.get(2)?,
+                progress: r.get(3)?,
+                error: r.get(4)?,
+                updated_at: r.get(5)?,
+            })
+        })?
+        .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Cancel a queued job, or ask a running one to stop.
+pub fn cancel(core: &Core, id: i64) -> bool {
+    let state: Option<String> = core
+        .db(|c| {
+            c.query_row("select state from job where id = ?1", [id], |r| r.get(0))
+                .optional()
+        })
+        .ok()
+        .flatten();
+    match state.as_deref() {
+        Some("queued") => {
+            let _ = core.db(|c| {
+                c.execute(
+                    "update job set state = 'cancelled', updated_at = ?2 where id = ?1 and state = 'queued'",
+                    params![id, now()],
+                )
+            });
+            core.emit(Event::Jobs);
+            core.emit(Event::Inbox);
+            true
+        }
+        Some("running") => {
+            core.cancelled.lock().unwrap().insert(id);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn claim(core: &Core) -> Option<(i64, JobKind)> {
+    core.db(|c| {
+        let tx = c.unchecked_transaction()?;
+        let next: Option<(i64, String)> = tx
+            .query_row(
+                "select id, payload from job where state = 'queued' order by id limit 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((id, _)) = &next {
+            tx.execute(
+                "update job set state = 'running', updated_at = ?2 where id = ?1",
+                params![id, now()],
+            )?;
+        }
+        tx.commit()?;
+        Ok(next)
+    })
+    .ok()
+    .flatten()
+    .and_then(|(id, payload)| match serde_json::from_str(&payload) {
+        Ok(kind) => Some((id, kind)),
+        Err(e) => {
+            finish(core, id, Err(format!("unreadable job: {e}")));
+            None
+        }
+    })
+}
+
+fn finish(core: &Core, id: i64, result: Result<(), String>) {
+    let was_cancelled = core.cancelled.lock().unwrap().remove(&id);
+    let (state, error) = match result {
+        Ok(()) => ("done", None),
+        Err(_) if was_cancelled => ("cancelled", None),
+        Err(e) => ("failed", Some(e)),
+    };
+    let _ = core.db(|c| {
+        c.execute(
+            "update job set state = ?2, error = ?3, progress = case when ?2 = 'done' then 1 else progress end,
+             updated_at = ?4 where id = ?1",
+            params![id, state, error, now()],
+        )
+    });
+    core.emit(Event::Jobs);
+}
+
+pub async fn worker(core: Arc<Core>) {
+    loop {
+        let notified = core.work.notified();
+        match claim(&core) {
+            Some((id, kind)) => {
+                core.emit(Event::Jobs);
+                let ctx = JobCtx {
+                    core: core.clone(),
+                    id,
+                    last: std::sync::Mutex::new(Instant::now()),
+                };
+                let result = match &kind {
+                    JobKind::Import { path, game } => import(&ctx, Path::new(path), game).await,
+                    JobKind::BuildCache { clip_id } => build_cache(&ctx, *clip_id).await,
+                };
+                if let (JobKind::Import { .. }, Err(_)) = (&kind, &result) {
+                    core.emit(Event::Inbox);
+                }
+                finish(&core, id, result);
+            }
+            None => {
+                // Wake on new work, or every few seconds as a safety net.
+                let _ = tokio::time::timeout(Duration::from_secs(5), notified).await;
+            }
+        }
+    }
+}
+
+struct JobCtx {
+    core: Arc<Core>,
+    id: i64,
+    last: std::sync::Mutex<Instant>,
+}
+
+impl JobCtx {
+    fn cancelled(&self) -> bool {
+        self.core.cancelled.lock().unwrap().contains(&self.id)
+    }
+
+    /// Store progress at most a few times a second.
+    fn progress(&self, fraction: f64) {
+        let mut last = self.last.lock().unwrap();
+        if last.elapsed() < Duration::from_millis(250) && fraction < 1.0 {
+            return;
+        }
+        *last = Instant::now();
+        let _ = self.core.db(|c| {
+            c.execute(
+                "update job set progress = ?2 where id = ?1",
+                params![self.id, fraction],
+            )
+        });
+        self.core.emit(Event::Jobs);
+    }
+}
+
+fn mtime_iso(path: &Path) -> Option<String> {
+    let t = std::fs::metadata(path).ok()?.modified().ok()?;
+    let dt: chrono::DateTime<chrono::Utc> = t.into();
+    Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+async fn import(ctx: &JobCtx, src: &Path, game: &str) -> Result<(), String> {
+    let core = &ctx.core;
+    let stem = src
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "clip".into());
+    let ext = src
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    let dir = core.library.clips_dir().join(safe_name(game));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dest = free_path(&dir, &safe_name(&stem), &safe_name(&ext));
+
+    let copied = {
+        let src = src.to_path_buf();
+        let dest = dest.clone();
+        let tmp = core.library.tmp_dir();
+        let core2 = core.clone();
+        let id = ctx.id;
+        tokio::task::spawn_blocking(move || {
+            let mut last = Instant::now();
+            verified_copy(&src, &dest, &tmp, |done, total| {
+                if last.elapsed() > Duration::from_millis(250) {
+                    last = Instant::now();
+                    let f = if total == 0 {
+                        1.0
+                    } else {
+                        done as f64 / total as f64 * 0.9
+                    };
+                    let _ = core2.db(|c| {
+                        c.execute("update job set progress = ?2 where id = ?1", params![id, f])
+                    });
+                    core2.emit(Event::Jobs);
+                }
+                !core2.cancelled.lock().unwrap().contains(&id)
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    };
+    let copied = match copied {
+        Ok(c) => c,
+        Err(CopyError::Cancelled) => return Err("cancelled".into()),
+        Err(e) => return Err(e.to_string()),
+    };
+
+    // Our own fresh copy can go if the content is already in the library.
+    if core.clip_with_hash(&copied.hash).is_some() {
+        let _ = std::fs::remove_file(&copied.path);
+        core.emit(Event::Inbox);
+        return Ok(());
+    }
+
+    let info = match media::probe(&core.tools, &copied.path).await {
+        Ok(i) => i,
+        Err(e) => {
+            let _ = std::fs::remove_file(&copied.path);
+            return Err(format!("not a playable video: {e}"));
+        }
+    };
+    ctx.progress(0.95);
+
+    let game_id = core.game_id(game).map_err(|e| e.to_string())?;
+    let rel = core.library.relative(&copied.path).ok_or("library path")?;
+    let recorded = info.creation_time.clone().or_else(|| mtime_iso(src));
+    let src_str = src.to_string_lossy().into_owned();
+    let clip_id = core
+        .db(|c| {
+            let tx = c.unchecked_transaction()?;
+            // Another worker may have imported the same content meanwhile.
+            let inserted = tx.execute(
+                "insert into clip (game_id, name, file_path, content_hash, recorded_at, added_at,
+                   duration_ms, width, height, fps, container, video_codec, size_bytes, source_path)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+                 on conflict (content_hash) do nothing",
+                params![
+                    game_id, stem, rel, copied.hash, recorded, now(), info.duration_ms, info.width,
+                    info.height, info.fps, info.container, info.video_codec, copied.size as i64, src_str
+                ],
+            )?;
+            if inserted == 0 {
+                return Ok(None);
+            }
+            let clip_id = tx.last_insert_rowid();
+            for a in &info.audio {
+                tx.execute(
+                    "insert into audio_track (clip_id, idx, label, codec, channels) values (?1, ?2, ?3, ?4, ?5)",
+                    params![
+                        clip_id,
+                        a.idx as i64,
+                        a.title.clone().unwrap_or_else(|| format!("Track {}", a.idx + 1)),
+                        a.codec,
+                        a.channels
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(Some(clip_id))
+        })
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&copied.path);
+            e.to_string()
+        })?;
+    let Some(clip_id) = clip_id else {
+        let _ = std::fs::remove_file(&copied.path);
+        core.emit(Event::Inbox);
+        return Ok(());
+    };
+
+    enqueue(core, &JobKind::BuildCache { clip_id }).map_err(|e| e.to_string())?;
+    core.emit(Event::Library);
+    core.emit(Event::Inbox);
+    Ok(())
+}
+
+async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
+    let core = &ctx.core;
+    let row: Option<(String, Option<i64>, i64)> = core
+        .db(|c| {
+            c.query_row(
+                "select file_path, duration_ms, (select count(*) from audio_track where clip_id = clip.id)
+                 from clip where id = ?1",
+                [clip_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((file, duration_ms, tracks)) = row else {
+        return Ok(()); // Clip was removed.
+    };
+    let src = core.library.resolve(&file);
+    let info = media::probe(&core.tools, &src)
+        .await
+        .map_err(|e| e.to_string())?;
+    let dir = core.library.cache_dir(clip_id);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let dur = duration_ms.or(info.duration_ms);
+    let cancelled = || ctx.cancelled();
+    let map = |e: MediaError| e.to_string();
+
+    // Thumbnail first, so the grid has a poster quickly.
+    let at = dur
+        .map(|d| (d as f64 / 1000.0 * 0.1).min(5.0))
+        .unwrap_or(0.0);
+    let thumb = dir.join("thumb.jpg");
+    media::run_ffmpeg(
+        &core.tools,
+        media::thumb_args(&src, at, &thumb),
+        &thumb,
+        None,
+        |_| {},
+        cancelled,
+    )
+    .await
+    .map_err(map)?;
+    core.emit(Event::Library);
+    ctx.progress(0.05);
+
+    let proxy = dir.join("proxy.mp4");
+    let part = dir.join("proxy.part.mp4");
+    let mode = media::proxy_mode(&info);
+    let weight = if mode == media::ProxyMode::Remux {
+        0.3
+    } else {
+        0.8
+    };
+    media::run_ffmpeg(
+        &core.tools,
+        media::proxy_args(&src, &part, mode),
+        &part,
+        dur,
+        |f| ctx.progress(0.05 + f * weight),
+        cancelled,
+    )
+    .await
+    .map_err(map)?;
+    std::fs::rename(&part, &proxy).map_err(|e| e.to_string())?;
+
+    let n = tracks.max(0) as usize;
+    let per = (0.95 - 0.05 - weight) / n.max(1) as f64;
+    for t in 0..n {
+        let out = dir.join(format!("a{t}.m4a"));
+        let part = dir.join(format!("a{t}.part.m4a"));
+        let base = 0.05 + weight + per * t as f64;
+        media::run_ffmpeg(
+            &core.tools,
+            media::audio_args(&src, t, &part),
+            &part,
+            dur,
+            |f| ctx.progress(base + f * per),
+            cancelled,
+        )
+        .await
+        .map_err(map)?;
+        std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
+    }
+
+    core.db(|c| c.execute("update clip set cache_ready = 1 where id = ?1", [clip_id]))
+        .map_err(|e| e.to_string())?;
+    core.emit(Event::Library);
+    Ok(())
+}
+
+/// Files in a cache bundle, for tests and the media route.
+pub fn cache_files(dir: &Path, tracks: usize) -> Vec<PathBuf> {
+    let mut v = vec![dir.join("thumb.jpg"), dir.join("proxy.mp4")];
+    v.extend((0..tracks).map(|t| dir.join(format!("a{t}.m4a"))));
+    v
+}

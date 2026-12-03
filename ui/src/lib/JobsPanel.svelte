@@ -1,0 +1,110 @@
+<script lang="ts">
+  import { api } from './api';
+  import { store } from './store.svelte';
+
+  let { onclose }: { onclose: () => void } = $props();
+
+  const kindLabel = { import: 'Import', build_cache: 'Prepare playback', unknown: 'Job' } as const;
+</script>
+
+<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
+
+<div class="panel jobs">
+  <span class="title">Jobs</span>
+  <div class="scroll">
+    {#each store.jobs as job (job.id)}
+      <div class="job">
+        <div class="row">
+          <span class="kind">{kindLabel[job.kind]}</span>
+          <span class="label" title={job.label}>{job.label}</span>
+          <span class="mono state {job.state}">
+            {job.state === 'running' ? `${Math.round(job.progress * 100)}%` : job.state}
+          </span>
+          {#if job.state === 'queued' || job.state === 'running'}
+            <button class="small" onclick={() => api.cancelJob(job.id)}>Cancel</button>
+          {/if}
+        </div>
+        {#if job.state === 'running'}
+          <div class="bar"><div style:width="{job.progress * 100}%"></div></div>
+        {/if}
+        {#if job.error}
+          <div class="error mono">{job.error}</div>
+        {/if}
+      </div>
+    {:else}
+      <p class="muted">Nothing has run yet.</p>
+    {/each}
+  </div>
+</div>
+
+<style>
+  .jobs {
+    position: absolute;
+    top: calc(100% + 14px);
+    right: 0;
+    width: 420px;
+    max-height: 60vh;
+    display: flex;
+    flex-direction: column;
+    z-index: 10;
+    background: var(--panel);
+  }
+  .job {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .job:last-child {
+    border-bottom: 0;
+  }
+  .row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-size: 13px;
+  }
+  .kind {
+    color: var(--muted);
+    flex: none;
+  }
+  .label {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .state {
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .state.failed {
+    color: var(--bad);
+  }
+  .state.running {
+    color: var(--accent);
+  }
+  .bar {
+    height: 3px;
+    background: var(--line-strong);
+    margin-top: 6px;
+  }
+  .bar > div {
+    height: 3px;
+    background: var(--accent);
+  }
+  .error {
+    color: var(--bad);
+    font-size: 11px;
+    margin-top: 4px;
+    word-break: break-word;
+  }
+  .muted {
+    color: var(--muted);
+    margin: 0;
+    font-size: 13px;
+  }
+  .small {
+    padding: 1px 8px;
+    font-size: 12px;
+  }
+</style>
