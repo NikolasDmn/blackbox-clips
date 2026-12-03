@@ -24,6 +24,9 @@ pub enum Event {
 
 pub type FolderPicker = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
 
+/// Turns starting at sign-in on or off. Only the desktop shell has one.
+pub type Autostart = Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
+
 pub struct Core {
     pub library: Library,
     db: Mutex<Connection>,
@@ -35,6 +38,8 @@ pub struct Core {
     pub(crate) inbox: RwLock<Vec<InboxEntry>>,
     /// Native folder dialog, only in the desktop shell.
     pub folder_picker: Option<FolderPicker>,
+    /// Set by the desktop shell once its window system is up.
+    pub autostart: std::sync::OnceLock<Autostart>,
 }
 
 pub fn now() -> String {
@@ -72,6 +77,7 @@ impl Core {
             cancelled: Mutex::new(HashSet::new()),
             inbox: RwLock::new(Vec::new()),
             folder_picker,
+            autostart: std::sync::OnceLock::new(),
         }))
     }
 

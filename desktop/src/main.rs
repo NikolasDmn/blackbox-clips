@@ -9,7 +9,51 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use tauri::{WebviewUrl, WebviewWindowBuilder};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt;
+
+/// Passed by the sign-in entry: start with the window hidden in the tray.
+const BACKGROUND: &str = "--background";
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Blackbox Clips", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut builder = TrayIconBuilder::new()
+        .tooltip("Blackbox Clips")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, e| match e.id.as_ref() {
+            "open" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, e| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = e
+            {
+                show_main(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
 
 fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
@@ -79,8 +123,35 @@ fn main() {
     });
     let init = format!("window.__BLACKBOX__ = {endpoint};");
 
+    let background = std::env::args().any(|a| a == BACKGROUND);
     tauri::Builder::default()
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg(BACKGROUND)
+                .build(),
+        )
         .setup(move |app| {
+            // Start at sign-in is a setting in the core; the shell carries it
+            // out. Re-apply it on every start so the entry follows the app if
+            // it was moved or reinstalled.
+            let handle = app.handle().clone();
+            let wanted = core.with_db(blackbox_core::settings::load).start_at_login;
+            let launcher = app.autolaunch();
+            let synced = if wanted {
+                launcher.enable()
+            } else if launcher.is_enabled().unwrap_or(false) {
+                launcher.disable()
+            } else {
+                Ok(())
+            };
+            if let Err(e) = synced {
+                eprintln!("cannot update start at sign-in: {e}");
+            }
+            let _ = core.autostart.set(Arc::new(move |on| {
+                let l = handle.autolaunch();
+                if on { l.enable() } else { l.disable() }.map_err(|e| e.to_string())
+            }));
+
             tauri::async_runtime::spawn(async move {
                 core.start(2);
                 if let Err(e) = blackbox_core::serve(listener, core, config).await {
@@ -92,7 +163,11 @@ fn main() {
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(960.0, 600.0)
                 .initialization_script(&init)
+                .visible(!background)
                 .build()?;
+            if background {
+                tray(app)?;
+            }
             Ok(())
         })
         .run(tauri::generate_context!())

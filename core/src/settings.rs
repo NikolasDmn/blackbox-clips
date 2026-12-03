@@ -33,6 +33,8 @@ pub struct AppSettings {
     pub size_warnings: bool,
     /// Shift audio against video in the player; positive plays audio later.
     pub av_offset_ms: i32,
+    /// Desktop only: open in the background at sign-in.
+    pub start_at_login: bool,
 }
 
 impl Default for AppSettings {
@@ -44,6 +46,7 @@ impl Default for AppSettings {
             ffmpeg_dir: None,
             size_warnings: true,
             av_offset_ms: 0,
+            start_at_login: false,
         }
     }
 }

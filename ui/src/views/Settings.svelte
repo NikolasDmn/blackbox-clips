@@ -9,6 +9,7 @@
     ['playback', 'Playback'],
     ['encoding', 'Encoding'],
     ['tools', 'ffmpeg'],
+    ['startup', 'Startup'],
     ['about', 'About'],
   ] as const;
 
@@ -179,6 +180,21 @@
             Leave empty to use the ffmpeg that ships with the app. A folder must hold both ffmpeg and ffprobe. Applies
             from the next start.
           </p>
+        </section>
+
+        <section class="panel" id="startup">
+          <span class="title">Startup</span>
+          {#if store.library?.canStartAtLogin}
+            <label class="row">
+              <input type="checkbox" bind:checked={draft.startAtLogin} />
+              Start Blackbox Clips in the background when you sign in
+            </label>
+            <p class="muted small">
+              It waits in the system tray and keeps the inbox up to date. Click the tray icon to open it.
+            </p>
+          {:else}
+            <p class="muted small">Starting at sign-in is available in the desktop app.</p>
+          {/if}
         </section>
 
         <section class="panel" id="about">

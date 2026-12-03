@@ -96,6 +96,8 @@ export interface LibraryInfo {
   clipCount: number;
   sizeBytes: number;
   canPickFolders: boolean;
+  /** Only the desktop app can start at sign-in. */
+  canStartAtLogin: boolean;
 }
 
 export interface Game {
@@ -251,6 +253,8 @@ export interface AppSettings {
   sizeWarnings: boolean;
   /** Positive plays audio later than the video. */
   avOffsetMs: number;
+  /** Desktop only: open in the background at sign-in. */
+  startAtLogin: boolean;
 }
 
 export interface BakePreview {

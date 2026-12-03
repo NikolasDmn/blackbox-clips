@@ -909,6 +909,21 @@ async fn settings_round_trip_and_are_validated() {
     wrong["avOffsetMs"] = 5000.into();
     let res = send(&s, request("PUT", "/api/settings", wrong)).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Only a shell that can register itself may turn on start at sign-in.
+    let mut login = next.clone();
+    login["startAtLogin"] = true.into();
+    let res = send(&s, request("PUT", "/api/settings", login.clone())).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let _ = s.core.autostart.set(Arc::new(move |on| {
+        seen.lock().unwrap().push(on);
+        Ok(())
+    }));
+    let res = send(&s, request("PUT", "/api/settings", login)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(*calls.lock().unwrap(), [true]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

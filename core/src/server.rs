@@ -247,6 +247,7 @@ struct LibraryInfo {
     clip_count: i64,
     size_bytes: i64,
     can_pick_folders: bool,
+    can_start_at_login: bool,
 }
 
 async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
@@ -262,6 +263,7 @@ async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
         clip_count,
         size_bytes,
         can_pick_folders: core.folder_picker.is_some(),
+        can_start_at_login: core.autostart.get().is_some(),
     }))
 }
 
@@ -892,6 +894,18 @@ async fn put_settings(
     Json(s): Json<settings::AppSettings>,
 ) -> ApiResult<settings::AppSettings> {
     settings::validate(&s).map_err(bad)?;
+    let old = core.with_db(settings::load);
+    if s.start_at_login != old.start_at_login {
+        match core.autostart.get() {
+            Some(set) => set(s.start_at_login).map_err(bad)?,
+            None if s.start_at_login => {
+                return Err(bad(
+                    "starting at sign-in is only available in the desktop app",
+                ))
+            }
+            None => {}
+        }
+    }
     core.db(|c| settings::save(c, &s))
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     core.emit(Event::Settings);
