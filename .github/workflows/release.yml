@@ -1,0 +1,59 @@
+name: Release
+
+# Publishing a GitHub release builds the Windows installer from the tagged
+# commit and attaches it to that release.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the app version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          tag=${{ github.event.release.tag_name }}
+          echo "app $version, tag $tag"
+          test "v$version" = "$tag"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build UI
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+      - name: Get ffmpeg
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p ff && cd ff
+          # Newest numbered release build (not master), GPL so x264 is in.
+          gh release download latest -R BtbN/FFmpeg-Builds -p 'ffmpeg-n*-latest-win64-gpl-[0-9]*.zip' -p checksums.sha256
+          sha256sum --ignore-missing -c checksums.sha256
+          zip=$(ls ffmpeg-n*.zip | sort -V | tail -1)
+          echo "using $zip"
+          unzip -q "$zip"
+          dir=${zip%.zip}
+          mkdir -p ../desktop/bin
+          cp "$dir/bin/ffmpeg.exe" ../desktop/bin/ffmpeg-x86_64-pc-windows-msvc.exe
+          cp "$dir/bin/ffprobe.exe" ../desktop/bin/ffprobe-x86_64-pc-windows-msvc.exe
+          cp "$dir/LICENSE.txt" ../desktop/bin/FFMPEG-LICENSE.txt
+      - name: Build installer
+        working-directory: desktop
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis --config installer.conf.json
+      - name: Attach to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" target/release/bundle/nsis/*.exe --clobber
