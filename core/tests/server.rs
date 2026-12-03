@@ -334,6 +334,26 @@ async fn imports_a_clip_end_to_end() {
     let res = send(&s, get(&format!("/media/cache/{id}/a2.m4a"))).await;
     assert_eq!(res.status(), StatusCode::OK);
 
+    let waves = s.core.library.cache_dir(id).join("waveforms.json");
+    wait_for("waveforms", async || waves.is_file()).await;
+    let w: serde_json::Value = serde_json::from_slice(&std::fs::read(&waves).unwrap()).unwrap();
+    let tracks = w["tracks"].as_array().unwrap();
+    assert_eq!(tracks.len(), 3);
+    let dur_s = clip["durationMs"].as_f64().unwrap() / 1000.0;
+    let expect = (dur_s * w["peaksPerSecond"].as_f64().unwrap()).round() as i64;
+    for t in tracks {
+        let peaks = t.as_array().unwrap();
+        assert!(
+            (peaks.len() as i64 - expect).abs() <= 2,
+            "{} peaks, expected {expect}",
+            peaks.len()
+        );
+        assert!(
+            peaks.iter().any(|p| p.as_u64().unwrap() > 20),
+            "track has sound"
+        );
+    }
+
     // The original is untouched and now shows as imported.
     assert_eq!(std::fs::read(&original).unwrap(), original_bytes);
     s.core.rescan();

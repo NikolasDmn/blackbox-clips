@@ -11,6 +11,7 @@ pub mod media;
 pub mod organize;
 pub mod server;
 pub mod token;
+pub mod waveform;
 
 pub use app::Core;
 pub use library::Library;

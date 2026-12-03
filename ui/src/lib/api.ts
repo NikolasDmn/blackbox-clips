@@ -159,7 +159,7 @@ export interface InboxEntry {
 
 export interface Job {
   id: number;
-  kind: 'import' | 'build_cache' | 'unknown';
+  kind: 'import' | 'build_cache' | 'waveforms' | 'unknown';
   label: string;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;

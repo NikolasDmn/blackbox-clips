@@ -4,7 +4,7 @@
 
   let { onclose }: { onclose: () => void } = $props();
 
-  const kindLabel = { import: 'Import', build_cache: 'Prepare playback', unknown: 'Job' } as const;
+  const kindLabel = { import: 'Import', build_cache: 'Prepare playback', waveforms: 'Waveforms', unknown: 'Job' } as const;
 </script>
 
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />

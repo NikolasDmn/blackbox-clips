@@ -12,6 +12,7 @@ use crate::app::{now, Core, Event};
 use crate::copy::{verified_copy, CopyError};
 use crate::library::{free_path, safe_name};
 use crate::media::{self, MediaError};
+use crate::waveform;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -21,6 +22,9 @@ pub enum JobKind {
     Import { path: String, game: String },
     /// Build proxy video, one audio file per track and a thumbnail.
     BuildCache { clip_id: i64 },
+    /// Peak data for the player's track lanes. Part of `BuildCache`; queued
+    /// alone for clips whose cache was built before waveforms existed.
+    Waveforms { clip_id: i64 },
 }
 
 impl JobKind {
@@ -28,6 +32,7 @@ impl JobKind {
         match self {
             JobKind::Import { .. } => "import",
             JobKind::BuildCache { .. } => "build_cache",
+            JobKind::Waveforms { .. } => "waveforms",
         }
     }
 }
@@ -100,8 +105,8 @@ pub fn list(core: &Core) -> Vec<JobView> {
                         .map(|f| f.to_string_lossy().into_owned())
                         .unwrap_or(path),
                 ),
-                Ok(JobKind::BuildCache { clip_id }) => (
-                    "build_cache".to_string(),
+                Ok(job @ (JobKind::BuildCache { clip_id } | JobKind::Waveforms { clip_id })) => (
+                    job.name().to_string(),
                     c.query_row("select name from clip where id = ?1", [clip_id], |r| {
                         r.get(0)
                     })
@@ -214,6 +219,7 @@ pub async fn worker(core: Arc<Core>) {
                 let result = match &kind {
                     JobKind::Import { path, game } => import(&ctx, Path::new(path), game).await,
                     JobKind::BuildCache { clip_id } => build_cache(&ctx, *clip_id).await,
+                    JobKind::Waveforms { clip_id } => build_waveforms(&ctx, *clip_id, |_| {}).await,
                 };
                 if let (JobKind::Import { .. }, Err(_)) = (&kind, &result) {
                     core.emit(Event::Inbox);
@@ -464,7 +470,87 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
     core.db(|c| c.execute("update clip set cache_ready = 1 where id = ?1", [clip_id]))
         .map_err(|e| e.to_string())?;
     core.emit(Event::Library);
+
+    // The clip can play now; lanes fill in when the peaks are ready.
+    build_waveforms(ctx, clip_id, |f| ctx.progress(0.95 + f * 0.05)).await
+}
+
+/// Write `waveforms.json` from the per-track audio files in the cache.
+async fn build_waveforms(ctx: &JobCtx, clip_id: i64, progress: impl Fn(f64)) -> Result<(), String> {
+    let core = &ctx.core;
+    let row: Option<(Option<i64>, i64)> = core
+        .db(|c| {
+            c.query_row(
+                "select duration_ms, (select count(*) from audio_track where clip_id = clip.id)
+                 from clip where id = ?1",
+                [clip_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    let Some((duration_ms, tracks)) = row else {
+        return Ok(());
+    };
+    let dir = core.library.cache_dir(clip_id);
+    let rate = waveform::peak_rate(duration_ms.unwrap_or(0) as f64 / 1000.0);
+    let n = tracks.max(0) as usize;
+    let mut out = waveform::Waveforms {
+        peaks_per_second: rate,
+        tracks: Vec::with_capacity(n),
+    };
+    for t in 0..n {
+        let audio = dir.join(format!("a{t}.m4a"));
+        let pcm = core
+            .library
+            .tmp_dir()
+            .join(format!("wave-{clip_id}-{t}.pcm"));
+        media::run_ffmpeg(
+            &core.tools,
+            waveform::pcm_args(&audio, &pcm),
+            &pcm,
+            duration_ms,
+            |f| progress((t as f64 + f) / n as f64),
+            || ctx.cancelled(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let data = std::fs::read(&pcm).map_err(|e| e.to_string());
+        let _ = std::fs::remove_file(&pcm);
+        out.tracks
+            .push(waveform::peaks(&data?, waveform::PCM_RATE, rate));
+    }
+    let json = serde_json::to_vec(&out).map_err(|e| e.to_string())?;
+    let part = dir.join("waveforms.part.json");
+    std::fs::write(&part, json).map_err(|e| e.to_string())?;
+    std::fs::rename(&part, dir.join("waveforms.json")).map_err(|e| e.to_string())?;
+    core.emit(Event::Library);
     Ok(())
+}
+
+/// Queue waveforms for prepared clips that do not have them yet.
+pub fn backfill_waveforms(core: &Core) {
+    let ids: Vec<i64> = core
+        .db(|c| {
+            c.prepare("select id from clip where cache_ready = 1")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let pending: Vec<String> = core
+        .db(|c| {
+            c.prepare("select payload from job where kind = 'waveforms' and state in ('queued', 'running')")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for id in ids {
+        let job = JobKind::Waveforms { clip_id: id };
+        let queued = pending.contains(&serde_json::to_string(&job).unwrap());
+        if !queued && !core.library.cache_dir(id).join("waveforms.json").exists() {
+            let _ = enqueue(core, &job);
+        }
+    }
 }
 
 /// Files in a cache bundle, for tests and the media route.
