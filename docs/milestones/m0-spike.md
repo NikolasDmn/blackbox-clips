@@ -34,6 +34,14 @@ The Linux build (`blackbox-clips-m0-linux`, a tarball so file modes survive) hol
 sudo apt install libwebkit2gtk-4.1-0 gstreamer1.0-libav gstreamer1.0-plugins-good gstreamer1.0-plugins-bad
 ```
 
+On Arch:
+
+```
+sudo pacman -S --needed webkit2gtk-4.1 gst-libav gst-plugins-good gst-plugins-bad
+```
+
+If the desktop window stays blank, start it with `WEBKIT_DISABLE_DMABUF_RENDERER=1`.
+
 Then, from the unpacked folder:
 
 - `./blackbox-clips` runs the desktop shell in WebKitGTK.
