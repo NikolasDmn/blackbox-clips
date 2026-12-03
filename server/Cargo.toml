@@ -1,0 +1,9 @@
+[package]
+name = "blackbox-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+blackbox-core.workspace = true
+tokio.workspace = true
