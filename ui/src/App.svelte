@@ -3,6 +3,7 @@
   import Library from './views/Library.svelte';
   import Inbox from './views/Inbox.svelte';
   import Organize from './views/Organize.svelte';
+  import Player from './views/Player.svelte';
   import SyncSpike from './spike/SyncSpike.svelte';
   import { store } from './lib/store.svelte';
 
@@ -10,6 +11,10 @@
   // plain web server.
   const route = () => window.location.hash.replace(/^#\/?/, '') || 'library';
   let current = $state(route());
+  const clipId = $derived.by(() => {
+    const m = /^clip\/(\d+)$/.exec(current);
+    return m ? Number(m[1]) : null;
+  });
 
   onMount(() => {
     const onHash = () => (current = route());
@@ -28,6 +33,10 @@
   <Inbox />
 {:else if current === 'organize'}
   <Organize />
+{:else if clipId !== null}
+  {#key clipId}
+    <Player id={clipId} />
+  {/key}
 {:else}
   <Library />
 {/if}
