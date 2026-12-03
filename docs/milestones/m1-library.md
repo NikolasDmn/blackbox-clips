@@ -19,7 +19,7 @@ The M0 sync spike is still available at `#/spike` when the app finds a `fixtures
 
 The test bundles include ffmpeg and ffprobe (a GPL build from BtbN/FFmpeg-Builds, licence in `FFMPEG-LICENSE.txt`), and the app uses the copies next to its executable before any on PATH. Picking the build and licence we ship for real stays an M5 task.
 
-1. Download `blackbox-clips-m1-linux` from the CI run, then unpack it.
+1. Download `blackbox-clips-linux` from the CI run of the M1 pull request, then unpack the tarball inside it.
 2. Run `./blackbox-clips`. To keep test data separate, use `./blackbox-clips --library ~/bbc-test`.
 3. Open the Inbox and add the folder your recorder saves to. Check that games and files look right.
 4. Import a few clips, including one with several audio tracks. Watch the jobs list in the header.
