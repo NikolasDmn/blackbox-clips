@@ -656,3 +656,59 @@ async fn organizes_and_searches_clips() {
     let res = send(&s, get("/api/clips?people=abc")).await;
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn saves_segments_and_mix() {
+    let s = setup();
+    s.core
+        .db(|c| {
+            c.execute_batch(
+                "insert into game (id, name) values (1, 'Apex');
+                 insert into clip (id, game_id, name, file_path, content_hash, added_at, duration_ms)
+                   values (1, 1, 'a', 'x', 'h', '2026-01-01', 60000);
+                 insert into audio_track (clip_id, idx, label) values (1, 0, 'Game'), (1, 1, 'Mic');",
+            )
+        })
+        .unwrap();
+    let segs =
+        serde_json::json!([{ "startMs": 30000, "endMs": 40000 }, { "startMs": 0, "endMs": 5000 }]);
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/segments",
+            serde_json::json!({ "segments": segs }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/mix",
+            serde_json::json!({ "tracks": [{ "idx": 1, "gain": 0.5, "muted": true }] }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let clip = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(clip["segments"], segs);
+    assert_eq!(clip["tracks"][1]["gain"], 0.5);
+    assert_eq!(clip["tracks"][1]["muted"], true);
+    assert_eq!(clip["tracks"][0]["muted"], false);
+
+    let overlap =
+        serde_json::json!([{ "startMs": 0, "endMs": 5000 }, { "startMs": 4000, "endMs": 9000 }]);
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/segments",
+            serde_json::json!({ "segments": overlap }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(res).await["error"], "segments overlap");
+}
