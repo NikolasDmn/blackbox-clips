@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blackbox Clips player and editor</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;display:flex;flex-direction:column;background:#0e0f11;color:#e6e7ea;font-family:'Inter',system-ui,sans-serif;font-size:14px;line-height:1.4;overflow:hidden">
+<div style="height:56px;flex:none;display:flex;align-items:center;gap:16px;padding:0 20px;border-bottom:1px solid #27282a">
+<button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:6px 14px;font-size:13px;font-weight:600">‹ Library</button>
+<div style="display:flex;align-items:baseline;gap:10px"><span style="color:#8a8f99">Valorant</span><span style="font-size:16px;font-weight:600">Defuse with one second left</span></div>
+<div style="flex:1"></div>
+<span class="mono" style="display:flex;align-items:center;gap:8px;color:#8a8f99;font-size:12px"><span style="width:7px;height:7px;background:#6fd3b4"></span>saved</span>
+</div>
+<div style="flex:1;min-height:0;display:flex;gap:16px;padding:16px">
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="height:360px;flex:none;border:1px solid #27282a;border-radius:3px;background:#050506;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden">
+<div style="width:640px;height:360px;background:linear-gradient(180deg,#182a2a,#1f3636)"></div>
+<div style="position:absolute;left:12px;right:12px;bottom:12px;height:40px;border-radius:3px;background:rgba(14,15,17,0.85);border:1px solid #2f3033;display:flex;align-items:center;gap:12px;padding:0 12px">
+<button aria-label="Play or pause" style="width:26px;height:26px;border-radius:3px;border:0;background:#6fd3b4;display:flex;align-items:center;justify-content:center"><svg width="10" height="10" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="#0b0c0d"></path></svg></button>
+<span class="mono" style="font-size:13px;font-weight:500">0:28.0</span><span class="mono" style="font-size:13px;color:#8a8f99">/ 0:42.0</span>
+<div style="flex:1;height:3px;background:#2f3033;position:relative"><div style="position:absolute;left:0;width:67%;top:0;height:3px;background:#6fd3b4"></div></div>
+<span class="mono" style="font-size:12px;color:#8a8f99">1920×1080 · 60 fps</span>
+<span class="mono" style="font-size:12px;border:1px solid #2f3033;padding:1px 8px;border-radius:3px">1×</span>
+</div>
+</div>
+<div style="flex:1;min-height:0;border:1px solid #27282a;border-radius:3px;background:#141517;position:relative;display:flex;flex-direction:column">
+<span style="position:absolute;top:-9px;left:12px;background:#0e0f11;padding:0 6px;font-size:12px;color:#8a8f99">Timeline</span>
+<div class="mono" style="height:38px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid #27282a;font-size:12px">
+<button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:3px 10px;font:inherit">Split</button>
+<button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:3px 10px;font:inherit">Delete</button>
+<button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:3px 10px;font:inherit">Add segment</button>
+<span style="color:#2f3033">|</span>
+<span style="color:#8a8f99">zoom</span><button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:3px 8px;font:inherit">−</button><span>1×</span><button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:3px 8px;font:inherit">+</button>
+<span style="color:#2f3033">|</span>
+<span style="color:#8a8f99">snap</span><span style="color:#6fd3b4">keyframes on</span>
+<div style="flex:1"></div>
+<span style="color:#8a8f99">playhead</span><span>0:28.0</span><span style="color:#8a8f99">segment</span><span>2 of 2</span><span style="color:#8a8f99">kept</span><span>23.0 s</span><span style="color:#8a8f99">removed</span><span>9.0 s</span>
+</div>
+<div style="position:relative;padding:0 0 0 0">
+<div style="display:flex;height:34px;border-bottom:1px solid #27282a">
+<div class="mono" style="width:250px;flex:none;box-sizing:border-box;padding:10px 12px 0;font-size:12px;color:#8a8f99">time</div>
+<div style="width:790px;flex:none;position:relative">
+<svg width="790" height="34" viewBox="0 0 790 34" aria-hidden="true" style="position:absolute;left:0;top:0"><path d="{{minorTicks}}" stroke="#3a3c40" stroke-width="1" fill="none"></path><path d="{{majorTicks}}" stroke="#8a8f99" stroke-width="1" fill="none"></path><path d="{{keyTicks}}" stroke="#6fd3b4" stroke-width="1" fill="none" opacity="0.7"></path></svg>
+<sc-for list="{{labels}}" as="l" hint-placeholder-count="9"><span class="mono" style="position:absolute;top:2px;left:{{l.left}};font-size:11px;color:#8a8f99">{{l.text}}</span></sc-for>
+<span class="mono" style="position:absolute;right:4px;top:2px;font-size:11px;color:#6fd3b4">keyframes</span>
+</div>
+</div>
+<sc-for list="{{tracks}}" as="t" hint-placeholder-count="3">
+<div style="display:flex;height:66px;border-bottom:1px solid #222325">
+<div style="width:250px;flex:none;box-sizing:border-box;padding:7px 12px;display:flex;flex-direction:column;gap:5px;border-right:1px solid #27282a;position:relative">
+<span style="position:absolute;left:0;top:0;bottom:0;width:3px;background:{{t.color}}"></span>
+<div style="display:flex;align-items:center;gap:6px"><span style="flex:1;font-weight:600;font-size:13px">{{t.label}}</span><button aria-label="Mute {{t.label}}" class="mono" style="background:{{t.muteBg}};border:1px solid #2f3033;color:{{t.muteFg}};border-radius:2px;width:24px;font-size:11px;padding:1px 0">M</button><button aria-label="Solo {{t.label}}" class="mono" style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:2px;width:24px;font-size:11px;padding:1px 0">S</button></div>
+<div class="mono" style="font-size:11px;color:#8a8f99">{{t.source}}</div>
+<div style="display:flex;align-items:center;gap:8px"><div style="flex:1;height:2px;background:#3a3c40;position:relative"><div style="position:absolute;left:0;top:0;width:{{t.gainPct}};height:2px;background:{{t.color}}"></div><div style="position:absolute;top:-4px;left:{{t.knob}};width:2px;height:10px;background:#e6e7ea"></div></div><span class="mono" style="font-size:11px;width:54px;text-align:right">{{t.gainText}}</span></div>
+</div>
+<div style="width:790px;flex:none;position:relative"><svg width="790" height="66" viewBox="0 0 790 66" aria-hidden="true" style="display:block"><line x1="0" x2="790" y1="33" y2="33" stroke="#2f3033" stroke-width="1"></line><line x1="0" x2="790" y1="12" y2="12" stroke="#222325" stroke-width="1" stroke-dasharray="2 4"></line><line x1="0" x2="790" y1="54" y2="54" stroke="#222325" stroke-width="1" stroke-dasharray="2 4"></line><path d="{{t.wave}}" fill="{{t.color}}" fill-opacity="{{t.fillOp}}" stroke="{{t.color}}" stroke-width="1"></path><rect x="0" y="0" width="75" height="66" fill="#0e0f11" fill-opacity="0.68"></rect><rect x="282" y="0" width="169" height="66" fill="#0e0f11" fill-opacity="0.68"></rect><rect x="677" y="0" width="113" height="66" fill="#0e0f11" fill-opacity="0.68"></rect></svg><span class="mono" style="position:absolute;right:4px;top:2px;font-size:11px;color:#8a8f99">{{t.peak}}</span></div>
+</div>
+</sc-for>
+<div style="display:flex;height:58px;border-bottom:1px solid #27282a">
+<div style="width:250px;flex:none;box-sizing:border-box;padding:8px 12px;border-right:1px solid #27282a"><div style="font-weight:600;font-size:13px">Segments</div><div class="mono" style="font-size:11px;color:#8a8f99;margin-top:2px">2 kept · join order 1, 2</div></div>
+<div style="width:790px;flex:none;position:relative;background:#101113">
+<div style="position:absolute;left:282px;width:169px;top:8px;height:42px;background:repeating-linear-gradient(135deg,#17181a 0 6px,#1c1d1f 6px 12px);border:1px dashed #3a3c40;box-sizing:border-box;display:flex;align-items:center;justify-content:center"><span class="mono" style="font-size:11px;color:#8a8f99;background:#101113;padding:0 6px">removed 9.0 s</span></div>
+<div style="position:absolute;left:75px;width:207px;top:8px;height:42px;box-sizing:border-box;background:rgba(111,211,180,0.14);border:1px solid #6fd3b4;padding:5px 10px"><div class="mono" style="font-size:12px;font-weight:500">1 · 11.0 s</div><div class="mono" style="font-size:11px;color:#b9ecda">0:04.0 – 0:15.0</div><span style="position:absolute;left:-1px;top:-1px;bottom:-1px;width:4px;background:#6fd3b4"></span><span style="position:absolute;right:-1px;top:-1px;bottom:-1px;width:4px;background:#6fd3b4"></span></div>
+<div style="position:absolute;left:451px;width:226px;top:8px;height:42px;box-sizing:border-box;background:rgba(111,211,180,0.14);border:1px solid #6fd3b4;padding:5px 10px"><div class="mono" style="font-size:12px;font-weight:500">2 · 12.0 s</div><div class="mono" style="font-size:11px;color:#b9ecda">0:24.0 – 0:36.0</div><span style="position:absolute;left:-1px;top:-1px;bottom:-1px;width:4px;background:#6fd3b4"></span><span style="position:absolute;right:-1px;top:-1px;bottom:-1px;width:4px;background:#6fd3b4"></span></div>
+</div>
+</div>
+<div style="position:absolute;left:777px;top:0;bottom:0;width:1px;background:#e6e7ea"></div>
+<div class="mono" style="position:absolute;left:760px;top:0;background:#e6e7ea;color:#0b0c0d;font-size:11px;font-weight:500;padding:1px 5px;border-radius:2px">0:28.0</div>
+</div>
+</div>
+</div>
+<div style="width:320px;flex:none;box-sizing:border-box;border:1px solid #27282a;border-radius:3px;background:#141517;padding:20px 16px 16px;display:flex;flex-direction:column;gap:12px;position:relative">
+<span style="position:absolute;top:-9px;left:12px;background:#0e0f11;padding:0 6px;font-size:12px;color:#8a8f99">Details</span>
+<label style="display:flex;flex-direction:column;gap:6px;color:#8a8f99;font-size:12px">Name<input value="Defuse with one second left" style="background:#0e0f11;border:1px solid #2f3033;border-radius:3px;color:#e6e7ea;font:inherit;font-size:14px;padding:8px 10px"></label>
+<label style="display:flex;flex-direction:column;gap:6px;color:#8a8f99;font-size:12px">Game<input value="Valorant" style="background:#0e0f11;border:1px solid #2f3033;border-radius:3px;color:#e6e7ea;font:inherit;font-size:14px;padding:8px 10px"></label>
+<div><div style="color:#8a8f99;font-size:12px;margin-bottom:6px">People</div><div style="display:flex;gap:6px;flex-wrap:wrap"><span style="background:#232426;border-radius:2px;padding:2px 8px;font-size:13px">Sam ✕</span><span style="border:1px dashed #3a3c40;color:#8a8f99;border-radius:2px;padding:2px 8px;font-size:13px">+ Add</span></div></div>
+<div><div style="color:#8a8f99;font-size:12px;margin-bottom:6px">Tags</div><div style="display:flex;gap:6px;flex-wrap:wrap"><span style="background:#232426;border-radius:2px;padding:2px 8px;font-size:13px">clutch ✕</span><span style="background:#232426;border-radius:2px;padding:2px 8px;font-size:13px">defuse ✕</span><span style="border:1px dashed #3a3c40;color:#8a8f99;border-radius:2px;padding:2px 8px;font-size:13px">+ Add</span></div></div>
+<label style="display:flex;flex-direction:column;gap:6px;color:#8a8f99;font-size:12px">Notes<textarea rows="3" style="background:#0e0f11;border:1px solid #2f3033;border-radius:3px;color:#e6e7ea;font:inherit;font-size:13px;padding:8px 10px;resize:none">Last round of the half. Mic peaks at the end, lower before sharing.</textarea></label>
+<div style="flex:1"></div>
+<div style="border:1px solid rgba(217,180,95,0.5);background:rgba(217,180,95,0.07);border-radius:3px;padding:10px 12px;font-size:12px"><span style="color:#d9b45f;font-weight:600">Save storage mode is on.</span> Bake rewrites the library file with these segments and this mix, frees about 52 MB, and cannot be undone.</div>
+<div style="display:flex;gap:8px"><button style="flex:1;background:#6fd3b4;border:0;color:#0b0c0d;border-radius:3px;padding:10px;font-size:14px;font-weight:600">Export…</button><button style="flex:1;background:transparent;border:1px solid #d9b45f;color:#d9b45f;border-radius:3px;padding:10px;font-size:14px;font-weight:600">Bake</button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+const W = 790, D = 42, px = (s) => (s / D * W);
+let minor = '', major = '', key = '';
+for (let s = 0; s <= D; s++) { const x = px(s).toFixed(1); if (s % 5 === 0) major += 'M' + x + ' 4V34'; else minor += 'M' + x + ' 22V34'; }
+[0, 2.1, 4.0, 6.2, 8.1, 10.0, 12.3, 14.1, 16.0, 18.2, 20.1, 22.0, 24.3, 26.1, 28.0, 30.2, 32.0, 34.1, 36.3, 38.0, 40.2].forEach((s) => { key += 'M' + px(s).toFixed(1) + ' 14V22'; });
+const labels = []; for (let s = 0; s <= 40; s += 5) labels.push({ left: (px(s) + 4).toFixed(0) + 'px', text: '0:' + (s < 10 ? '0' + s : s) });
+const wave = (seed, gain) => { const top = [], bot = []; for (let x = 0; x <= W; x += 2) { const a = Math.min(29, (Math.abs(Math.sin(x * 0.05 + seed)) * Math.abs(Math.sin(x * 0.013 + seed * 1.7)) * 0.8 + 0.1 + 0.08 * Math.abs(Math.sin(x * 0.4 + seed))) * 29 * gain); top.push(x + ' ' + (33 - a).toFixed(1)); bot.push(x + ' ' + (33 + a).toFixed(1)); } return 'M' + top.join('L') + 'L' + bot.reverse().join('L') + 'Z'; };
+const tracks = [
+{ label: 'Game', color: '#6aa8ff', db: 0, g: 1, muted: false, seed: 1.3, source: 'Track 1 · AAC · stereo · 48 kHz', peak: 'peak −3.1 dB' },
+{ label: 'Mic', color: '#e58bb8', db: -1.9, g: 0.8, muted: false, seed: 4.1, source: 'Track 2 · AAC · mono · 48 kHz', peak: 'peak −6.4 dB' },
+{ label: 'Discord', color: '#d9b45f', db: 0, g: 1, muted: true, seed: 7.7, source: 'Track 3 · AAC · stereo · 48 kHz', peak: 'peak −9.8 dB' }
+].map((t) => ({ label: t.label, color: t.color, wave: wave(t.seed, t.muted ? 1 : t.g), fillOp: t.muted ? 0.12 : 0.5, gainPct: Math.round(t.g * 100) + '%', gainText: t.muted ? 'muted' : (t.db === 0 ? '0.0 dB' : t.db.toFixed(1).replace('-', '−') + ' dB'), knob: Math.round(t.g * 164 - 1) + 'px', source: t.source, peak: t.peak, muteBg: t.muted ? '#e6e7ea' : '#1c1d1f', muteFg: t.muted ? '#0b0c0d' : '#e6e7ea' }));
+return { tracks, labels, minorTicks: minor, majorTicks: major, keyTicks: key };
+}
+}
+</script>
+</body>
+</html>

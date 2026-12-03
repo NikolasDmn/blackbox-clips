@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blackbox Clips library</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;display:flex;flex-direction:column;background:#0e0f11;color:#e6e7ea;font-family:'Inter',system-ui,sans-serif;font-size:14px;line-height:1.4;font-variant-numeric:tabular-nums;overflow:hidden">
+<div style="height:68px;flex:none;display:flex;align-items:center;gap:20px;padding:0 24px">
+<div style="display:flex;align-items:center;gap:10px;width:208px"><div style="width:32px;height:32px;border-radius:3px;background:#6fd3b4;display:flex;align-items:center;justify-content:center"><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="#0b0c0d"></path></svg></div><span style="font-size:17px;font-weight:700;letter-spacing:0.2px">Blackbox Clips</span></div>
+<div style="flex:1;max-width:520px;display:flex;align-items:center;gap:10px;border:1px solid #292a2c;border-radius:3px;padding:9px 16px;background:#202123"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#8a8f99" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="5"></circle><path d="M11 11l3.5 3.5"></path></svg><input aria-label="Search clips" placeholder="Search clips, people, tags" style="flex:1;background:transparent;border:0;outline:0;color:#e6e7ea;font:inherit"></div>
+<div style="flex:1"></div>
+<span style="display:flex;align-items:center;gap:8px;color:#8a8f99;font-size:13px"><span style="width:8px;height:8px;border-radius:3px;background:#6fd3b4"></span>2 jobs running</span>
+<button style="background:#222325;border:1px solid #2c2c2e;color:#e6e7ea;border-radius:3px;padding:9px 18px;font-size:14px;font-weight:600">Inbox · 12</button>
+<button style="background:#6fd3b4;border:0;color:#0b0c0d;border-radius:3px;padding:10px 20px;font-size:14px;font-weight:700">Import</button>
+</div>
+<div style="flex:1;min-height:0;display:flex;gap:16px;padding:0 16px 16px">
+<div style="width:232px;flex:none;box-sizing:border-box;border:1px solid #27282a;border-radius:3px;background:#1c1d1f;padding:20px 12px 16px;display:flex;flex-direction:column;gap:20px;position:relative"><span style="position:absolute;top:-9px;left:12px;background:#0e0f11;padding:0 6px;font-size:12px;color:#8a8f99">Library</span>
+<div style="display:flex;flex-direction:column;gap:2px">
+<div style="display:flex;justify-content:space-between;padding:7px 10px;border-radius:3px"><span>All clips</span><span style="color:#8a8f99">248</span></div>
+<div style="display:flex;justify-content:space-between;padding:7px 10px;border-radius:3px"><span>Favourites</span><span style="color:#8a8f99">19</span></div>
+</div>
+<div style="display:flex;flex-direction:column;gap:2px">
+<div style="color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.8px;text-transform:uppercase;padding:0 10px 6px">Games</div>
+<sc-for list="{{games}}" as="g" hint-placeholder-count="6">
+<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:3px;background:{{g.bg}}"><span style="width:24px;height:24px;border-radius:3px;background:{{g.tile}};display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:700;color:#e6e7ea">{{g.letter}}</span><span style="flex:1;color:{{g.fg}}">{{g.name}}</span><span class="mono" style="color:#8a8f99;font-size:12px">{{g.count}}</span></div>
+</sc-for>
+</div>
+<div style="display:flex;flex-direction:column;gap:2px">
+<div style="color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.8px;text-transform:uppercase;padding:0 10px 6px">People</div>
+<sc-for list="{{people}}" as="p" hint-placeholder-count="4">
+<div style="display:flex;align-items:center;gap:10px;padding:5px 10px"><span style="width:22px;height:22px;border-radius:3px;background:{{p.bg}};display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:#0b0c0d">{{p.init}}</span><span style="flex:1">{{p.name}}</span><span class="mono" style="color:#8a8f99;font-size:12px">{{p.count}}</span></div>
+</sc-for>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:6px;padding:0 4px"><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:12px">clutch</span><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:12px">funny</span><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:12px">ace</span><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:12px">aim</span><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:12px">utility</span></div>
+</div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:14px">
+<div style="height:36px;flex:none;display:flex;align-items:center;gap:8px">
+<span style="font-size:22px;font-weight:700;margin-right:6px">Valorant</span>
+<span style="background:rgba(111,211,180,0.14);color:#b9ecda;border-radius:3px;padding:3px 12px;font-size:13px">Game ✕</span>
+<span style="border:1px dashed #434445;color:#8a8f99;border-radius:3px;padding:3px 12px;font-size:13px">+ Person</span>
+<span style="border:1px dashed #434445;color:#8a8f99;border-radius:3px;padding:3px 12px;font-size:13px">+ Tag</span>
+<div style="flex:1"></div>
+<span style="color:#8a8f99;font-size:13px">64 clips</span>
+<button style="background:#222325;border:1px solid #2c2c2e;color:#e6e7ea;border-radius:3px;padding:6px 14px;font-size:13px">Date added ▾</button>
+<div style="display:flex;background:#222325;border-radius:3px;padding:3px"><button style="background:#353637;border:0;color:#e6e7ea;border-radius:3px;padding:4px 14px;font-size:13px;font-weight:600">Grid</button><button style="background:transparent;border:0;color:#8a8f99;border-radius:3px;padding:4px 14px;font-size:13px">List</button></div>
+</div>
+<div style="flex:1;min-height:0;overflow:hidden;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;align-content:start;padding:4px">
+<sc-for list="{{clips}}" as="c" hint-placeholder-count="16">
+<div style="{{c.ring}};border-radius:3px;background:#1d1e20;padding:8px;display:flex;flex-direction:column;gap:6px;min-width:0">
+<div style="position:relative;height:98px;border-radius:3px;background:{{c.bg}}">
+<span class="mono" style="position:absolute;right:6px;bottom:6px;background:rgba(7,8,13,0.7);border-radius:3px;padding:1px 7px;font-size:12px;font-weight:600">{{c.dur}}</span>
+</div>
+<div style="font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px">{{c.name}}</div>
+<div style="color:#8a8f99;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px 4px">{{c.people}} · {{c.tags}}</div>
+</div>
+</sc-for>
+</div>
+</div>
+<div style="width:320px;flex:none;box-sizing:border-box;border:1px solid #27282a;border-radius:3px;background:#1c1d1f;padding:20px 16px 16px;display:flex;flex-direction:column;gap:14px;position:relative"><span style="position:absolute;top:-9px;left:12px;background:#0e0f11;padding:0 6px;font-size:12px;color:#8a8f99">Details</span>
+<div style="height:160px;border-radius:3px;background:linear-gradient(180deg,#182a2a,#1f3636);position:relative;display:flex;align-items:center;justify-content:center"><div style="width:48px;height:48px;border-radius:3px;background:rgba(7,8,13,0.55);border:1px solid #5a5b5d;display:flex;align-items:center;justify-content:center"><svg width="16" height="16" viewBox="0 0 14 14" aria-hidden="true"><path d="M3 1.5v11l9-5.5z" fill="#e6e7ea"></path></svg></div><span style="position:absolute;right:8px;bottom:8px;background:rgba(7,8,13,0.7);border-radius:3px;padding:1px 7px;font-size:12px;font-weight:600">0:28</span></div>
+<div><div style="font-size:18px;font-weight:700">Defuse with one second left</div><div style="color:#8a8f99;font-size:13px;margin-top:2px">Valorant · Nov 18, 21:42</div></div>
+<div style="color:#8a8f99;font-size:12px">1920×1080 · 60 fps · H.264 · 84 MB</div>
+<div><div style="color:#8a8f99;font-size:12px;margin-bottom:6px">People</div><div style="display:flex;gap:6px"><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:13px">Sam</span></div></div>
+<div><div style="color:#8a8f99;font-size:12px;margin-bottom:6px">Tags</div><div style="display:flex;gap:6px"><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:13px">clutch</span><span style="background:#242527;border-radius:3px;padding:2px 10px;font-size:13px">defuse</span></div></div>
+<div><div style="color:#8a8f99;font-size:12px;margin-bottom:6px">Notes</div><div style="font-size:13px">Last round of the half. Mic peaks at the end, lower before sharing.</div></div>
+<div>
+<div style="color:#8a8f99;font-size:12px;margin-bottom:8px">Audio tracks</div>
+<div style="display:flex;align-items:center;gap:10px;padding:3px 0"><span style="width:8px;height:8px;border-radius:3px;background:#6aa8ff"></span><span style="flex:1">Game</span><span style="color:#8a8f99;font-size:12px">Stereo</span></div>
+<div style="display:flex;align-items:center;gap:10px;padding:3px 0"><span style="width:8px;height:8px;border-radius:3px;background:#e58bb8"></span><span style="flex:1">Mic</span><span style="color:#8a8f99;font-size:12px">Mono</span></div>
+<div style="display:flex;align-items:center;gap:10px;padding:3px 0"><span style="width:8px;height:8px;border-radius:3px;background:#d9b45f"></span><span style="flex:1">Discord</span><span style="color:#8a8f99;font-size:12px">Stereo</span></div>
+</div>
+<div style="flex:1"></div>
+<div style="display:flex;gap:8px"><button style="flex:1;background:#6fd3b4;border:0;color:#0b0c0d;border-radius:3px;padding:11px;font-size:14px;font-weight:700">Open</button><button style="flex:1;background:#242527;border:1px solid #2c2c2e;color:#e6e7ea;border-radius:3px;padding:11px;font-size:14px;font-weight:600">Export</button></div>
+</div>
+</div>
+<div class="mono" style="height:30px;flex:none;display:flex;align-items:center;gap:20px;padding:0 20px;border-top:1px solid #27282a;color:#8a8f99;font-size:12px"><span>248 clips</span><span>1 selected</span><span>2 jobs running</span><span style="flex:1"></span><span>D:\Blackbox Clips · 41.2 GB free</span></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+const tiles = ['#26282b','#26282b','#26282b','#26282b','#26282b','#26282b'];
+const games = [['Valorant',64,'V'],['Rocket League',51,'R'],['Deep Rock Galactic',38,'D'],['Apex Legends',33,'A'],['Minecraft',27,'M'],['Unsorted',35,'U']].map(([name,count,letter],i) => ({ name, count, letter, tile: tiles[i], bg: i === 0 ? 'rgba(111,211,180,0.13)' : 'transparent', fg: i === 0 ? '#b9ecda' : '#e6e7ea' }));
+const people = [['Sam',94,'#6fd3b4'],['Riley',71,'#e58bb8'],['Jordan',58,'#6aa8ff'],['Alex',22,'#d9b45f']].map(([name,count,bg]) => ({ name, count, bg, init: name.slice(0,1) }));
+const hues = [['#1c2433','#232d3f'],['#182a2a','#1f3636'],['#2a2030','#33283b'],['#2b281d','#352f22']];
+const rows = [
+['1v4 clutch on Ascent','0:42',3,'Sam, Riley','clutch, ace'],
+['Defuse with one second left','0:28',3,'Sam','clutch, defuse'],
+['Whole team wiped, last round','1:12',3,'Sam, Jordan, Riley','funny, team'],
+['Operator flick on Bind','0:19',2,'Sam','aim'],
+['Mic cut out mid-callout','0:35',3,'Riley','funny'],
+['Spike plant through smoke','0:24',3,'Jordan','utility'],
+['Overtime comeback','2:05',3,'Sam, Riley, Jordan','clutch, overtime'],
+['Triple kill on retake','0:31',2,'Riley','multikill'],
+['Eco round upset','0:47',3,'Sam, Jordan','eco, upset'],
+['Wall bang through boxes','0:16',2,'Jordan','aim, funny'],
+['Four stacked on one site','0:38',3,'Sam, Riley','team'],
+['Knife round after match','0:52',3,'Sam, Riley, Jordan','funny'],
+['Sova dart double','0:22',3,'Riley','utility'],
+['Last second ace','0:40',3,'Sam','ace, clutch'],
+['Ninja defuse','0:33',3,'Jordan','clutch'],
+['Teammate falls off map','0:14',2,'Riley, Sam','funny']
+];
+const clips = rows.map(([name,dur,tracks,people,tags], i) => { const h = hues[i % 4]; return { name, dur, tracks, people, tags, ring: i === 1 ? 'border:1px solid rgba(111,211,180,0.7)' : 'border:1px solid #242527', bg: 'linear-gradient(180deg,' + h[0] + ',' + h[1] + ')' }; });
+return { games, people, clips };
+}
+}
+</script>
+</body>
+</html>

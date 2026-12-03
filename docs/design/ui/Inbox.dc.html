@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blackbox Clips inbox and import</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width:1440px;height:900px;box-sizing:border-box;position:relative;display:flex;flex-direction:column;background:#0e0f11;color:#e6e7ea;font-family:'Inter',system-ui,sans-serif;font-size:14px;line-height:1.4;font-variant-numeric:tabular-nums;overflow:hidden">
+<div style="height:68px;flex:none;display:flex;align-items:center;gap:16px;padding:0 24px">
+<button style="background:#222325;border:1px solid #2c2c2e;color:#e6e7ea;border-radius:3px;padding:8px 16px;font-size:14px;font-weight:600">‹ Library</button>
+<span style="font-size:22px;font-weight:700">Inbox</span><span style="background:rgba(111,211,180,0.14);color:#b9ecda;border-radius:3px;padding:2px 12px;font-size:13px;font-weight:600">12 new</span>
+<div style="flex:1"></div>
+<span style="color:#8a8f99;font-size:13px">Watching 3 folders · D:\Clips, E:\Recordings, D:\OBS</span>
+</div>
+<div style="flex:1;min-height:0;display:flex;flex-direction:column;gap:12px;padding:0 16px 16px">
+<div style="height:40px;flex:none;display:flex;align-items:center;gap:8px">
+<span style="background:rgba(111,211,180,0.14);color:#b9ecda;border-radius:3px;padding:4px 14px;font-size:13px">All games</span>
+<span style="background:#222325;border-radius:3px;padding:4px 14px;font-size:13px">Valorant 5</span>
+<span style="background:#222325;border-radius:3px;padding:4px 14px;font-size:13px">Rocket League 4</span>
+<span style="background:#222325;border-radius:3px;padding:4px 14px;font-size:13px">Apex Legends 3</span>
+<div style="flex:1"></div>
+<span style="color:#8a8f99;font-size:13px">3 selected · 350 MB</span>
+<button style="background:#6fd3b4;border:0;color:#0b0c0d;border-radius:3px;padding:9px 22px;font-size:14px;font-weight:700">Import selected</button>
+</div>
+<div style="flex:1;min-height:0;border:1px solid #27282a;border-radius:3px;background:#1c1d1f;overflow:hidden">
+<div style="display:flex;align-items:center;gap:16px;height:40px;padding:0 16px;color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase;border-bottom:1px solid #242527"><span style="width:20px"></span><span style="width:88px"></span><span style="flex:1">File</span><span style="width:150px">Game</span><span style="width:70px">Length</span><span style="width:80px">Size</span><span style="width:150px">Status</span></div>
+<sc-for list="{{rows}}" as="r" hint-placeholder-count="9">
+<div style="display:flex;align-items:center;gap:16px;height:62px;padding:0 16px;border-bottom:1px solid #202123;background:{{r.bg}};opacity:{{r.op}}">
+<span style="width:20px;height:20px;box-sizing:border-box;border-radius:3px;border:1.5px solid {{r.boxBorder}};background:{{r.boxBg}};color:#0b0c0d;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center">{{r.tick}}</span>
+<span style="width:88px;height:46px;border-radius:3px;background:{{r.thumb}}"></span>
+<span style="flex:1;font-weight:600">{{r.file}}</span>
+<span style="width:150px">{{r.game}}</span>
+<span class="mono" style="width:70px;font-size:13px">{{r.len}}</span>
+<span class="mono" style="width:80px;color:#8a8f99;font-size:13px">{{r.size}}</span>
+<span style="width:150px"><span style="background:{{r.chipBg}};color:{{r.chipFg}};border-radius:3px;padding:2px 12px;font-size:12px;font-weight:600">{{r.status}}</span></span>
+</div>
+</sc-for>
+</div>
+</div>
+<div style="position:absolute;left:0;top:0;width:1440px;height:900px;background:rgba(4,5,9,0.68);display:flex;align-items:center;justify-content:center">
+<div role="dialog" aria-label="Import 3 clips" style="width:560px;box-sizing:border-box;border:1px solid #303133;border-radius:3px;background:#141517;padding:28px;display:flex;flex-direction:column;gap:18px">
+<div><div style="font-size:22px;font-weight:700">Import 3 clips</div><div style="color:#8a8f99;margin-top:4px">Valorant 2, Rocket League 1 · 350 MB · saved to D:\Blackbox Clips</div></div>
+<div style="display:flex;flex-direction:column;gap:10px">
+<div style="color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase">What happens to the originals</div>
+<div style="display:flex;gap:12px;align-items:flex-start;border:1px solid #2c2c2e;border-radius:3px;padding:12px 14px"><span style="width:18px;height:18px;border-radius:3px;border:2px solid #8a8f99;margin-top:2px;flex:none"></span><div><div style="font-weight:600">Keep them</div><div style="color:#8a8f99;font-size:13px">Clips are copied. The files in your game folders stay where they are.</div></div></div>
+<div style="display:flex;gap:12px;align-items:flex-start;border:1px solid rgba(111,211,180,0.7);background:rgba(111,211,180,0.08);border-radius:3px;padding:12px 14px"><span style="width:18px;height:18px;border-radius:3px;border:5px solid #6fd3b4;box-sizing:border-box;margin-top:2px;flex:none"></span><div><div style="font-weight:600">Delete them after the copy is checked</div><div style="color:#8a8f99;font-size:13px">Moved to the recycle bin once size and checksum match. Frees 350 MB.</div><div style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px"><span style="width:16px;height:16px;border-radius:3px;border:1.5px solid #8a8f99;flex:none"></span>Skip the recycle bin and delete permanently</div></div></div>
+</div>
+<div style="font-size:12px;color:#d9b45f;display:flex;gap:8px;align-items:center"><span style="width:8px;height:8px;border-radius:3px;background:#d9b45f;flex:none"></span>Save storage mode is on, so deleting is the default. Change it in Settings.</div>
+<div style="display:flex;align-items:center;gap:10px;font-size:13px"><span style="width:16px;height:16px;border-radius:3px;background:#6fd3b4;color:#0b0c0d;font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:center;flex:none">✓</span>Prepare for playback now so clips open instantly</div>
+<div style="display:flex;justify-content:flex-end;gap:10px"><button style="background:#222325;border:1px solid #2c2c2e;color:#e6e7ea;border-radius:3px;padding:11px 20px;font-size:14px;font-weight:600">Cancel</button><button style="background:#6fd3b4;border:0;color:#0b0c0d;border-radius:3px;padding:11px 22px;font-size:14px;font-weight:700">Import 3 clips</button></div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+renderVals() {
+const th = ['linear-gradient(180deg,#1c2433,#232d3f)','linear-gradient(180deg,#182a2a,#1f3636)','linear-gradient(180deg,#2a2030,#33283b)','linear-gradient(180deg,#2b281d,#352f22)'];
+const data = [
+['2026-11-30 21-14-02.mkv','Valorant','0:38','112 MB',3,'New',1],
+['2026-11-30 21-31-47.mkv','Valorant','1:05','190 MB',3,'New',1],
+['Clutch.mp4','Rocket League','0:22','48 MB',2,'New',1],
+['2026-11-29 19-02-11.mkv','Apex Legends','0:51','140 MB',3,'New',0],
+['Overtime goal.mp4','Rocket League','0:18','36 MB',2,'New',0],
+['2026-11-28 22-40-09.mkv','Valorant','0:44','128 MB',3,'Already imported',2],
+['2026-11-30 22-05-33.mkv','Apex Legends','—','still writing',3,'Recording…',3],
+['2026-11-27 20-18-50.mkv','Valorant','—','—','—','Unreadable · Retry',4]
+];
+const st = { 0: ['#27282a','#e6e7ea'], 1: ['rgba(111,211,180,0.18)','#b9ecda'], 2: ['#222325','#8a8f99'], 3: ['rgba(217,180,95,0.16)','#d9b45f'], 4: ['rgba(255,110,110,0.16)','#ff8f8f'] };
+const rows = data.map(([file,game,len,size,tracks,status,sel], i) => { const kind = status === 'New' ? 1 : (status === 'Already imported' ? 2 : (status === 'Recording…' ? 3 : 4)); const on = sel === 1; return { file, game, len, size, tracks, status, thumb: th[i % 4], bg: on ? 'rgba(111,211,180,0.07)' : 'transparent', op: kind >= 2 ? 0.6 : 1, boxBorder: on ? '#6fd3b4' : '#8a8f99', boxBg: on ? '#6fd3b4' : 'transparent', tick: on ? '✓' : '', chipBg: kind === 1 ? 'rgba(111,211,180,0.14)' : st[kind][0], chipFg: kind === 1 ? '#6aa8ff' : st[kind][1] }; });
+return { rows };
+}
+}
+</script>
+</body>
+</html>

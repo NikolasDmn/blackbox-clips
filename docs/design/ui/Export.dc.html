@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blackbox Clips export</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+.mono{font-family:'JetBrains Mono',ui-monospace,Menlo,Consolas,monospace}
+button{font-family:inherit}
+</style>
+</helmet>
+<div style="width:900px;height:900px;box-sizing:border-box;padding:24px;display:flex;flex-direction:column;gap:18px;background:#141517;color:#e6e7ea;font-family:'Inter',system-ui,sans-serif;font-size:14px;line-height:1.4;overflow:hidden">
+<div style="display:flex;align-items:baseline;gap:12px"><span style="font-size:20px;font-weight:600">Export clip</span><span style="color:#8a8f99">Overtime comeback · 2 min 0 s after cuts</span></div>
+<div style="flex:1;min-height:0;display:flex;gap:24px">
+<div style="width:480px;flex:none;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;flex-direction:column;gap:8px">
+<div style="display:flex;align-items:center;color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase"><span style="flex:1">Segments</span><span style="display:flex;background:#1c1d1f;border:1px solid #2f3033;border-radius:3px;padding:2px;text-transform:none;letter-spacing:0;font-size:12px"><span style="padding:2px 10px">Separate files</span><span style="background:#2c2d30;border-radius:2px;padding:2px 10px;font-weight:600;color:#e6e7ea">Join into one</span></span></div>
+<div class="mono" style="border:1px solid #2f3033;border-radius:3px;font-size:12px"><div style="display:flex;gap:14px;padding:6px 12px;border-bottom:1px solid #222325"><span>1</span><span style="flex:1">0:12.0 – 0:48.0</span><span style="color:#8a8f99">36.0 s</span></div><div style="display:flex;gap:14px;padding:6px 12px;border-bottom:1px solid #222325"><span>2</span><span style="flex:1">1:02.0 – 1:41.0</span><span style="color:#8a8f99">39.0 s</span></div><div style="display:flex;gap:14px;padding:6px 12px"><span>3</span><span style="flex:1">1:50.0 – 2:35.0</span><span style="color:#8a8f99">45.0 s</span></div></div>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<div style="color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase">Preset</div>
+<div style="border:1px solid #2f3033;border-radius:3px;overflow:hidden">
+<div style="display:flex;align-items:center;gap:12px;padding:9px 12px;border-bottom:1px solid #222325"><span style="width:12px;height:12px;border:1px solid #8a8f99;border-radius:2px"></span><span style="width:130px;font-weight:600">Original</span><span class="mono" style="flex:1;font-size:12px;color:#8a8f99">source res · source fps · no limit</span></div>
+<div style="display:flex;align-items:center;gap:12px;padding:9px 12px;border-bottom:1px solid #222325"><span style="width:12px;height:12px;border:1px solid #8a8f99;border-radius:2px"></span><span style="width:130px;font-weight:600">High</span><span class="mono" style="flex:1;font-size:12px;color:#8a8f99">1080p · 60 fps · 12 Mbps</span></div>
+<div style="display:flex;align-items:center;gap:12px;padding:9px 12px;border-bottom:1px solid #222325;background:rgba(111,211,180,0.1)"><span style="width:12px;height:12px;border:4px solid #6fd3b4;border-radius:2px;box-sizing:border-box"></span><span style="width:130px;font-weight:600">Discord</span><span class="mono" style="flex:1;font-size:12px;color:#b9ecda">720p · 30 fps · max 20 MB</span></div>
+<div style="display:flex;align-items:center;gap:12px;padding:9px 12px;border-bottom:1px solid #222325"><span style="width:12px;height:12px;border:1px solid #8a8f99;border-radius:2px"></span><span style="width:130px;font-weight:600">Small</span><span class="mono" style="flex:1;font-size:12px;color:#8a8f99">480p · 30 fps · max 8 MB</span></div>
+<div style="display:flex;align-items:center;gap:12px;padding:9px 12px"><span style="width:12px;height:12px;border:1px solid #8a8f99;border-radius:2px"></span><span style="width:130px;font-weight:600">Custom</span><span class="mono" style="flex:1;font-size:12px;color:#8a8f99">set every value yourself</span></div>
+</div>
+</div>
+<div style="display:flex;flex-direction:column;gap:8px">
+<div style="color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase">Adjust</div>
+<div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px">
+<label style="display:flex;flex-direction:column;gap:4px;color:#8a8f99;font-size:12px">Resolution<span class="mono" style="color:#e6e7ea;font-size:13px;border:1px solid #2f3033;border-radius:3px;padding:6px 8px;background:#0e0f11">1280×720 ▾</span></label>
+<label style="display:flex;flex-direction:column;gap:4px;color:#8a8f99;font-size:12px">Frame rate<span class="mono" style="color:#e6e7ea;font-size:13px;border:1px solid #2f3033;border-radius:3px;padding:6px 8px;background:#0e0f11">30 fps ▾</span></label>
+<label style="display:flex;flex-direction:column;gap:4px;color:#8a8f99;font-size:12px">Size limit<span class="mono" style="color:#e6e7ea;font-size:13px;border:1px solid #2f3033;border-radius:3px;padding:6px 8px;background:#0e0f11">20 MB</span></label>
+<label style="display:flex;flex-direction:column;gap:4px;color:#8a8f99;font-size:12px">Video bitrate<span class="mono" style="color:#e6e7ea;font-size:13px;border:1px solid #2f3033;border-radius:3px;padding:6px 8px;background:#0e0f11">Auto · 1.20 Mbps</span></label>
+<label style="display:flex;flex-direction:column;gap:4px;color:#8a8f99;font-size:12px">Audio<span class="mono" style="color:#e6e7ea;font-size:13px;border:1px solid #2f3033;border-radius:3px;padding:6px 8px;background:#0e0f11">96 kbps · mixed ▾</span></label>
+<label style="display:flex;flex-direction:column;gap:4px;color:#8a8f99;font-size:12px">Codec<span class="mono" style="color:#e6e7ea;font-size:13px;border:1px solid #2f3033;border-radius:3px;padding:6px 8px;background:#0e0f11">H.264 · default ▾</span></label>
+</div>
+<div style="color:#8a8f99;font-size:12px">Audio mix: Game 100%, Mic 80%. Discord track is muted and left out. The default codec is set in Settings, Encoding.</div>
+</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<div style="color:#8a8f99;font-size:12px;font-weight:600;letter-spacing:0.6px;text-transform:uppercase">Save as</div>
+<div style="display:flex;align-items:center;border:1px solid #2f3033;border-radius:3px;padding:8px 10px;background:#0e0f11"><span style="flex:1">Overtime comeback.mp4</span></div>
+<div class="mono" style="color:#8a8f99;font-size:12px">D:\Blackbox Clips\exports\Valorant</div>
+</div>
+</div>
+<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="border:1px solid #2f3033;border-radius:3px;position:relative;padding:20px 14px 14px;display:flex;flex-direction:column;gap:6px">
+<span style="position:absolute;top:-9px;left:12px;background:#141517;padding:0 6px;font-size:12px;color:#8a8f99">Result</span>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:#8a8f99">container</span><span>MP4</span></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:#8a8f99">video</span><span>H.264 · 1280×720 · 30 fps</span></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:#8a8f99">video bitrate</span><span>1.20 Mbps</span></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:#8a8f99">audio</span><span>AAC · 96 kbps · stereo</span></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:#8a8f99">length</span><span>2:00.0</span></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:12px"><span style="color:#8a8f99">encoder</span><span>NVENC (GPU), two attempts max</span></div>
+<div style="margin-top:8px;display:flex;justify-content:space-between;font-size:13px"><span>Estimated size</span><span class="mono" style="font-weight:500">19.4 MB of 20 MB</span></div>
+<div style="height:6px;background:#2a2b2e;border-radius:2px"><div style="width:97%;height:6px;background:#d9b45f;border-radius:2px"></div></div>
+</div>
+<div style="border:1px solid #2f3033;border-radius:3px;position:relative;padding:20px 14px 14px;display:flex;flex-direction:column;gap:8px">
+<span style="position:absolute;top:-9px;left:12px;background:#141517;padding:0 6px;font-size:12px;color:#8a8f99">Quality check</span>
+<div style="display:flex;justify-content:space-between;font-size:13px"><span>Video bitrate vs. recommended</span><span style="color:#d9b45f;font-weight:600">Low</span></div>
+<div style="position:relative;height:6px;background:#2a2b2e;border-radius:2px"><div style="width:48%;height:6px;background:#d9b45f;border-radius:2px"></div><div style="position:absolute;left:100%;top:-4px;width:2px;height:14px;background:#e6e7ea"></div></div>
+<div class="mono" style="display:flex;justify-content:space-between;font-size:11px;color:#8a8f99"><span>1.20 Mbps now</span><span>2.50 recommended for 720p30 H.264</span></div>
+</div>
+<div style="border:1px solid rgba(217,180,95,0.5);background:rgba(217,180,95,0.07);border-radius:3px;padding:12px 14px;font-size:13px"><span style="color:#d9b45f;font-weight:600">This clip is too long for 20 MB at 720p.</span> It would be encoded at 1.2 Mbps and look soft, below the 2.5 Mbps this preset aims for. Pick one:</div>
+<div style="display:flex;flex-direction:column;gap:6px">
+<button style="text-align:left;background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:9px 12px;font-size:13px"><span style="font-weight:600">Shorten to 0:59</span> <span class="mono" style="font-size:12px;color:#8a8f99">keeps 720p30 at 2.5 Mbps</span></button>
+<button style="text-align:left;background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:9px 12px;font-size:13px"><span style="font-weight:600">Drop to 480p30</span> <span class="mono" style="font-size:12px;color:#8a8f99">1.2 Mbps is enough there</span></button>
+<button style="text-align:left;background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:9px 12px;font-size:13px"><span style="font-weight:600">Raise the limit to 39 MB</span> <span class="mono" style="font-size:12px;color:#8a8f99">may not upload to Discord</span></button>
+</div>
+<div style="flex:1"></div>
+</div>
+</div>
+<div style="display:flex;justify-content:flex-end;gap:10px;border-top:1px solid #27282a;padding-top:16px"><button style="background:#1c1d1f;border:1px solid #2f3033;color:#e6e7ea;border-radius:3px;padding:9px 18px;font-size:14px;font-weight:600">Cancel</button><button style="background:transparent;border:1px solid #d9b45f;color:#d9b45f;border-radius:3px;padding:9px 18px;font-size:14px;font-weight:600">Export anyway</button></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":900}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
