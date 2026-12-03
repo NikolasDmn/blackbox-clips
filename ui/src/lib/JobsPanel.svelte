@@ -9,6 +9,7 @@
     build_cache: 'Prepare playback',
     waveforms: 'Waveforms',
     export: 'Export',
+    bake: 'Bake',
     unknown: 'Job',
   } as const;
 </script>

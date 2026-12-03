@@ -10,6 +10,7 @@ import {
   type ClipSummary,
   type Game,
   type InboxEntry,
+  type AppSettings,
   type Job,
   type LibraryInfo,
   type Person,
@@ -27,6 +28,7 @@ class Store {
   jobs = $state<Job[]>([]);
   people = $state<Person[]>([]);
   tags = $state<Tag[]>([]);
+  settings = $state<AppSettings | null>(null);
   error = $state('');
 
   filter = $state<ClipFilter>(noFilter());
@@ -52,7 +54,7 @@ class Store {
     void this.refreshAll();
     this.stop = subscribe((e) => {
       if (e === 'all') {
-        for (const k of ['jobs', 'inbox', 'library']) this.pending.add(k);
+        for (const k of ['jobs', 'inbox', 'library', 'settings']) this.pending.add(k);
       } else {
         this.pending.add(e);
       }
@@ -68,10 +70,17 @@ class Store {
     if (p.has('library')) void this.refreshLibrary();
     if (p.has('inbox')) void this.refreshInbox();
     if (p.has('jobs')) void this.refreshJobs();
+    if (p.has('settings')) void this.refreshSettings();
   }
 
   async refreshAll(): Promise<void> {
-    await Promise.all([this.refreshLibrary(), this.refreshInbox(), this.refreshJobs()]);
+    await Promise.all([this.refreshLibrary(), this.refreshInbox(), this.refreshJobs(), this.refreshSettings()]);
+  }
+
+  refreshSettings(): Promise<void> {
+    return this.guard(async () => {
+      this.settings = await api.settings();
+    });
   }
 
   private async guard(f: () => Promise<void>): Promise<void> {

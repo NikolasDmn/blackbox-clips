@@ -21,7 +21,14 @@ use crate::waveform;
 pub enum JobKind {
     /// Copy a file from a source folder into the library. Never touches the
     /// original.
-    Import { path: String, game: String },
+    Import {
+        path: String,
+        game: String,
+        /// Move the original to the recycle bin once the library copy is
+        /// verified by size and hash and ffprobe can read it.
+        #[serde(default)]
+        delete_original: bool,
+    },
     /// Build proxy video, one audio file per track and a thumbnail.
     BuildCache { clip_id: i64 },
     /// Peak data for the player's track lanes. Part of `BuildCache`; queued
@@ -36,6 +43,9 @@ pub enum JobKind {
         /// "(n)" number among separate files.
         part: Option<usize>,
     },
+    /// Save storage mode only: render the saved cuts and mix into the
+    /// library file itself.
+    Bake { clip_id: i64, mode: export::CutMode },
 }
 
 impl JobKind {
@@ -45,6 +55,7 @@ impl JobKind {
             JobKind::BuildCache { .. } => "build_cache",
             JobKind::Waveforms { .. } => "waveforms",
             JobKind::Export { .. } => "export",
+            JobKind::Bake { .. } => "bake",
         }
     }
 }
@@ -117,7 +128,11 @@ pub fn list(core: &Core) -> Vec<JobView> {
                         .map(|f| f.to_string_lossy().into_owned())
                         .unwrap_or(path),
                 ),
-                Ok(job @ (JobKind::BuildCache { clip_id } | JobKind::Waveforms { clip_id })) => (
+                Ok(
+                    job @ (JobKind::BuildCache { clip_id }
+                    | JobKind::Waveforms { clip_id }
+                    | JobKind::Bake { clip_id, .. }),
+                ) => (
                     job.name().to_string(),
                     c.query_row("select name from clip where id = ?1", [clip_id], |r| {
                         r.get(0)
@@ -236,36 +251,41 @@ pub async fn worker(core: Arc<Core>) {
                     id,
                     last: std::sync::Mutex::new(Instant::now()),
                 };
-                let result = match &kind {
-                    JobKind::Import { path, game } => import(&ctx, Path::new(path), game).await,
-                    JobKind::BuildCache { clip_id } => build_cache(&ctx, *clip_id).await,
-                    JobKind::Waveforms { clip_id } => build_waveforms(&ctx, *clip_id, |_| {}).await,
+                // A job can succeed with a note for the jobs list, such as an
+                // original that could not be deleted.
+                let result: Result<Option<String>, String> = match &kind {
+                    JobKind::Import {
+                        path,
+                        game,
+                        delete_original,
+                    } => import(&ctx, Path::new(path), game, *delete_original).await,
+                    JobKind::BuildCache { clip_id } => {
+                        build_cache(&ctx, *clip_id).await.map(|_| None)
+                    }
+                    JobKind::Waveforms { clip_id } => {
+                        build_waveforms(&ctx, *clip_id, |_| {}).await.map(|_| None)
+                    }
                     JobKind::Export {
                         clip_id,
                         segments,
                         settings,
                         part,
-                    } => match run_export(&ctx, *clip_id, segments, settings, *part).await {
-                        Ok(note) => {
-                            finish(&core, id, Ok(()));
-                            if let Some(n) = note {
-                                let _ = core.db(|c| {
-                                    c.execute(
-                                        "update job set error = ?2 where id = ?1",
-                                        params![id, n],
-                                    )
-                                });
-                                core.emit(Event::Jobs);
-                            }
-                            continue;
-                        }
-                        Err(e) => Err(e),
-                    },
+                    } => run_export(&ctx, *clip_id, segments, settings, *part).await,
+                    JobKind::Bake { clip_id, mode } => {
+                        crate::bake::run(&ctx, *clip_id, *mode).await.map(|_| None)
+                    }
                 };
-                if let (JobKind::Import { .. }, Err(_)) = (&kind, &result) {
+                if let JobKind::Import { .. } = &kind {
                     core.emit(Event::Inbox);
                 }
-                finish(&core, id, result);
+                let note = result.as_ref().ok().cloned().flatten();
+                finish(&core, id, result.map(|_| ()));
+                if let Some(n) = note {
+                    let _ = core.db(|c| {
+                        c.execute("update job set error = ?2 where id = ?1", params![id, n])
+                    });
+                    core.emit(Event::Jobs);
+                }
             }
             None => {
                 // Wake on new work, or every few seconds as a safety net.
@@ -275,19 +295,19 @@ pub async fn worker(core: Arc<Core>) {
     }
 }
 
-struct JobCtx {
-    core: Arc<Core>,
-    id: i64,
+pub(crate) struct JobCtx {
+    pub(crate) core: Arc<Core>,
+    pub(crate) id: i64,
     last: std::sync::Mutex<Instant>,
 }
 
 impl JobCtx {
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.core.cancelled.lock().unwrap().contains(&self.id)
     }
 
     /// Store progress at most a few times a second.
-    fn progress(&self, fraction: f64) {
+    pub(crate) fn progress(&self, fraction: f64) {
         let mut last = self.last.lock().unwrap();
         if last.elapsed() < Duration::from_millis(250) && fraction < 1.0 {
             return;
@@ -309,7 +329,12 @@ fn mtime_iso(path: &Path) -> Option<String> {
     Some(dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
-async fn import(ctx: &JobCtx, src: &Path, game: &str) -> Result<(), String> {
+async fn import(
+    ctx: &JobCtx,
+    src: &Path,
+    game: &str,
+    delete_original: bool,
+) -> Result<Option<String>, String> {
     let core = &ctx.core;
     let stem = src
         .file_stem()
@@ -360,7 +385,11 @@ async fn import(ctx: &JobCtx, src: &Path, game: &str) -> Result<(), String> {
     if core.clip_with_hash(&copied.hash).is_some() {
         let _ = std::fs::remove_file(&copied.path);
         core.emit(Event::Inbox);
-        return Ok(());
+        return Ok(if delete_original {
+            delete_verified_original(core, src, &copied.hash).await
+        } else {
+            None
+        });
     }
 
     let info = match media::probe(&core.tools, &copied.path).await {
@@ -416,13 +445,60 @@ async fn import(ctx: &JobCtx, src: &Path, game: &str) -> Result<(), String> {
     let Some(clip_id) = clip_id else {
         let _ = std::fs::remove_file(&copied.path);
         core.emit(Event::Inbox);
-        return Ok(());
+        return Ok(if delete_original {
+            delete_verified_original(core, src, &copied.hash).await
+        } else {
+            None
+        });
     };
 
     enqueue(core, &JobKind::BuildCache { clip_id }).map_err(|e| e.to_string())?;
     core.emit(Event::Library);
     core.emit(Event::Inbox);
-    Ok(())
+    Ok(if delete_original {
+        delete_verified_original(core, src, &copied.hash).await
+    } else {
+        None
+    })
+}
+
+/// Move an imported original to the recycle bin, but only when a library
+/// file with exactly the same content exists and the original still hashes
+/// to that content. Returns a note when the original stays.
+async fn delete_verified_original(core: &Core, src: &Path, hash: &str) -> Option<String> {
+    let lib_file: Option<String> = core
+        .db(|c| {
+            c.query_row(
+                "select file_path from clip where content_hash = ?1",
+                [hash],
+                |r| r.get(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten();
+    let Some(lib_file) = lib_file else {
+        return Some("original kept: the library copy was changed by a bake".into());
+    };
+    let lib_path = core.library.resolve(&lib_file);
+    let (a, b) = (src.to_path_buf(), lib_path.clone());
+    let same = tokio::task::spawn_blocking(move || {
+        let sa = std::fs::metadata(&a).ok()?.len();
+        let sb = std::fs::metadata(&b).ok()?.len();
+        Some(sa == sb && crate::copy::hash_file(&a).ok()? == crate::copy::hash_file(&b).ok()?)
+    })
+    .await
+    .ok()
+    .flatten();
+    if same != Some(true) {
+        return Some("original kept: it no longer matches the library copy".into());
+    }
+    match trash::delete(src) {
+        Ok(()) => None,
+        Err(e) => Some(format!(
+            "original kept: could not move it to the recycle bin ({e})"
+        )),
+    }
 }
 
 async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
@@ -742,7 +818,7 @@ async fn run_export(
     Ok(note)
 }
 
-async fn render(
+pub(crate) async fn render(
     ctx: &JobCtx,
     info: &export::ClipInfo,
     settings: &export::Settings,

@@ -4,7 +4,9 @@
   // Cuts save as soon as they change. The mix is live until "Save mix".
 
   import { onDestroy, onMount } from 'svelte';
-  import { api, cacheUrl, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
+  import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
+  import Confirm from '../lib/Confirm.svelte';
+  import { bytes } from '../lib/format';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import ExportDialog from '../lib/ExportDialog.svelte';
   import { trackColor } from '../lib/colors';
@@ -55,6 +57,61 @@
     exporting = true;
   }
 
+  // Save storage mode: bake the saved cuts and mix into the library file.
+  let bake = $state<BakePreview | null>(null);
+  let bakeMode = $state<'fast' | 'accurate'>('fast');
+  let deleting = $state(false);
+  let busy = $state(false);
+  const saveMode = $derived(store.settings?.storageMode === 'save');
+
+  async function openBake() {
+    clearTimeout(saveTimer);
+    if (pendingSave) await pendingSave();
+    if (mixDirty) {
+      notice = 'Save or revert the mix first; a bake uses the saved mix.';
+      return;
+    }
+    await loadBake();
+  }
+
+  async function loadBake() {
+    try {
+      bake = await api.bakePreview(id, bakeMode);
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function runBake() {
+    busy = true;
+    try {
+      await api.bake(id, bakeMode);
+      bake = null;
+      // The player reloads from the new file once its cache is rebuilt.
+      window.location.hash = '#/';
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+      bake = null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function runDelete() {
+    busy = true;
+    try {
+      player?.pause();
+      await api.deleteClip(id);
+      deleting = false;
+      window.location.hash = '#/';
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+      deleting = false;
+    } finally {
+      busy = false;
+    }
+  }
+
   const openedAt = store.openRequestedAt ?? performance.now();
   let reportedPlay = false;
 
@@ -90,7 +147,9 @@
   async function loadMedia(detail: ClipDetail) {
     if (!video) return;
     video.src = cacheUrl(detail.id, 'proxy.mp4');
-    const p = new MultiTrackPlayer(video, createBackend('hybrid'));
+    const p = new MultiTrackPlayer(video, createBackend('hybrid'), {
+      avOffsetMs: store.settings?.avOffsetMs ?? 0,
+    });
     player = p;
     await p.load(detail.tracks.map((t) => cacheUrl(detail.id, `a${t.idx}.m4a`)));
     if (player !== p) return;
@@ -320,7 +379,7 @@
   // ---- keyboard (optional; everything has a button)
 
   function key(e: KeyboardEvent) {
-    if (exporting) return;
+    if (exporting || bake || deleting) return;
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, select, [contenteditable]')) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -385,7 +444,9 @@
         {/if}
         <div class="sep"></div>
         <button onclick={splitHere} disabled={!ready}>Split</button>
-        <button onclick={removeSelected} disabled={!ready || segments.length < 2}>Delete segment</button>
+        <button onclick={removeSelected} disabled={!ready || segments.length < 2} aria-label="Delete selected segment">
+          Delete
+        </button>
         <button onclick={() => moveSelected(-1)} disabled={selected <= 0} aria-label="Play selected segment earlier">
           ‹ Earlier
         </button>
@@ -398,15 +459,19 @@
         </button>
         {#if cut}<button class="link" onclick={resetCuts}>Reset cuts</button>{/if}
         <label class="check muted small"><input type="checkbox" bind:checked={preview} /> Skip cut parts</label>
-        <div class="grow"></div>
-        {#if notice}<span class="muted small notice">{notice}</span>{/if}
-        <button onclick={revertMix} disabled={!mixDirty}>Revert mix</button>
-        <button onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+        <span class="muted small notice" title={notice}>{notice}</span>
+        {#if saveMode}
+          <button onclick={openBake} disabled={!clip}>Bake…</button>
+        {/if}
         <button class="primary" onclick={openExport} disabled={!clip}>Export…</button>
       </div>
 
       <section class="panel tracks">
         <span class="title">Tracks</span>
+        <span class="mix-actions">
+          <button onclick={revertMix} disabled={!mixDirty}>Revert mix</button>
+          <button onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+        </span>
         <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px">
           {#each clip?.tracks ?? [] as t, i (t.idx)}
             {@const gone = muted[i] || (anySolo && !solo[i])}
@@ -488,6 +553,7 @@
       <div class="scroll">
         {#if clip}
           <ClipEditor {clip} />
+          <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
           {#if exports.length}
             <div class="exports">
               <div class="heading">Exports</div>
@@ -520,7 +586,99 @@
   />
 {/if}
 
+{#if bake}
+  {@const b = bake}
+  <Confirm
+    title="Bake edits into the file"
+    action={b.changes ? 'Bake' : 'Nothing to bake'}
+    danger
+    busy={busy || !b.changes}
+    onconfirm={runBake}
+    oncancel={() => (bake = null)}
+  >
+    <p>
+      The library file is replaced by one with only the kept parts (<span class="mono">{seg.timecode(b.keptMs)}</span>
+      of <span class="mono">{seg.timecode(b.durationMs)}</span>) and the saved mix. {b.tracksAfter < b.tracksBefore
+        ? `${b.tracksBefore - b.tracksAfter} muted track${b.tracksBefore - b.tracksAfter === 1 ? '' : 's'} will be dropped.`
+        : ''}
+    </p>
+    <p>
+      Size: <span class="mono">{b.currentBytes === null ? 'unknown' : bytes(b.currentBytes)}</span> now, about
+      <span class="mono">{b.expectedBytes === null ? 'unknown' : bytes(b.expectedBytes)}</span> after.
+    </p>
+    <div class="bake-mode">
+      <label>
+        <input type="radio" bind:group={bakeMode} value="fast" onchange={loadBake} /> Fast: copies the video, cuts snap to
+        keyframes
+      </label>
+      <label>
+        <input type="radio" bind:group={bakeMode} value="accurate" onchange={loadBake} /> Frame-accurate: re-encodes the video
+        once, a small permanent quality loss
+      </label>
+    </div>
+    <p class="warn">
+      {b.keepPreviousDays > 0
+        ? `The current file is kept in the library trash for ${b.keepPreviousDays} day${b.keepPreviousDays === 1 ? '' : 's'}, then deleted.`
+        : 'The current file is deleted. The cut parts and dropped tracks cannot be recovered.'}
+    </p>
+  </Confirm>
+{/if}
+
+{#if deleting && clip}
+  <Confirm
+    title="Remove from library"
+    action="Remove clip"
+    danger
+    {busy}
+    onconfirm={runDelete}
+    oncancel={() => (deleting = false)}
+  >
+    <p>
+      “{clip.name}” leaves the library with its people, tags, cuts and mix. Exports already made are not touched.
+    </p>
+    <p>The library file moves to the library's trash folder, where you can still get it back.</p>
+  </Confirm>
+{/if}
+
 <style>
+  .mix-actions {
+    position: absolute;
+    top: -11px;
+    right: 12px;
+    display: flex;
+    gap: 6px;
+    padding: 0 6px;
+    background: var(--bg);
+  }
+  .mix-actions button {
+    font-size: 12px;
+    padding: 1px 10px;
+  }
+  .remove {
+    margin-top: 14px;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 0;
+  }
+  .remove:hover {
+    color: var(--bad);
+  }
+  .bake-mode {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .bake-mode label {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .bake-mode input {
+    accent-color: var(--accent);
+  }
+  .warn {
+    color: var(--warn);
+  }
   .app {
     height: 100vh;
     display: flex;
@@ -583,17 +741,20 @@
     background: var(--line);
     margin: 0 4px;
   }
-  .grow {
-    flex: 1;
-  }
   .muted {
     color: var(--muted);
   }
   .small {
     font-size: 12px;
   }
+  /* Takes the free space and never pushes the buttons to a new row. */
   .notice {
-    max-width: 320px;
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
   }
   .link {
     border: 0;

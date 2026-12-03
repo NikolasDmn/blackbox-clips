@@ -890,3 +890,241 @@ async fn exports_separate_and_joined_files() {
         "tmp is clean"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_round_trip_and_are_validated() {
+    let s = setup();
+    let cur = json(send(&s, get("/api/settings")).await).await;
+    assert_eq!(cur["storageMode"], "keep");
+    assert_eq!(cur["deleteOriginals"], false);
+
+    let mut next = cur.clone();
+    next["storageMode"] = "save".into();
+    next["keepPreviousDays"] = 3.into();
+    let res = send(&s, request("PUT", "/api/settings", next.clone())).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(json(send(&s, get("/api/settings")).await).await, next);
+
+    let mut wrong = next.clone();
+    wrong["avOffsetMs"] = 5000.into();
+    let res = send(&s, request("PUT", "/api/settings", wrong)).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+
+    // Only a shell that can register itself may turn on start at sign-in.
+    let mut login = next.clone();
+    login["startAtLogin"] = true.into();
+    let res = send(&s, request("PUT", "/api/settings", login.clone())).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let _ = s.core.autostart.set(Arc::new(move |on| {
+        seen.lock().unwrap().push(on);
+        Ok(())
+    }));
+    let res = send(&s, request("PUT", "/api/settings", login)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(*calls.lock().unwrap(), [true]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_the_original_only_after_a_verified_import() {
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg not found");
+        return;
+    }
+    let s = setup();
+    s.core.start(2);
+    let source = s.dir.path().join("Clips");
+    let game_dir = source.join("Apex");
+    std::fs::create_dir_all(&game_dir).unwrap();
+    let original = game_dir.join("gone soon.mkv");
+    make_clip(&original);
+    let bytes = std::fs::read(&original).unwrap();
+    send(
+        &s,
+        post("/api/sources", serde_json::json!({ "path": source })),
+    )
+    .await;
+    wait_for("inbox entry", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "new"
+    })
+    .await;
+    let inbox = json(send(&s, get("/api/inbox")).await).await;
+    send(
+        &s,
+        post(
+            "/api/import",
+            serde_json::json!({ "paths": [inbox[0]["path"]], "deleteOriginals": true }),
+        ),
+    )
+    .await;
+    wait_for("import job", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .any(|j| j["kind"] == "import" && j["state"] == "done")
+    })
+    .await;
+    assert!(!original.exists(), "original moved to the trash");
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    let detail = json(send(&s, get(&format!("/api/clips/{}", clips[0]["id"]))).await).await;
+    let copy = s.core.library.resolve(detail["filePath"].as_str().unwrap());
+    assert_eq!(std::fs::read(copy).unwrap(), bytes);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bakes_cuts_in_save_mode_and_deletes_clips_to_trash() {
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg not found");
+        return;
+    }
+    let s = setup();
+    let file = s.core.library.clips_dir().join("Apex").join("bake me.mkv");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    make_clip(&file);
+    let old_bytes = std::fs::read(&file).unwrap();
+    let rel = s.core.library.relative(&file);
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Apex')", [])?;
+            c.execute(
+                "insert into clip (id, game_id, name, file_path, content_hash, added_at, duration_ms, width, height, fps)
+                 values (1, 1, 'bake me', ?1, 'h', '2026-01-01', 2000, 320, 180, 30)",
+                [rel],
+            )?;
+            c.execute_batch(
+                "insert into audio_track (clip_id, idx, label) values (1, 0, 'Game'), (1, 1, 'Mic'), (1, 2, 'Discord');",
+            )
+        })
+        .unwrap();
+    s.core.start(1);
+
+    // Nothing to bake yet, and Keep mode refuses anyway.
+    let p = json(
+        send(
+            &s,
+            post(
+                "/api/clips/1/bake/preview",
+                serde_json::json!({ "mode": "accurate" }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(p["changes"], false);
+    send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/segments",
+            serde_json::json!({ "segments": [{ "startMs": 500, "endMs": 1500 }] }),
+        ),
+    )
+    .await;
+    send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/mix",
+            serde_json::json!({ "tracks": [{ "idx": 1, "gain": 1.0, "muted": true }] }),
+        ),
+    )
+    .await;
+    let res = send(
+        &s,
+        post(
+            "/api/clips/1/bake",
+            serde_json::json!({ "mode": "accurate" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "Keep mode refuses");
+
+    let mut set = json(send(&s, get("/api/settings")).await).await;
+    set["storageMode"] = "save".into();
+    set["keepPreviousDays"] = 7.into();
+    send(&s, request("PUT", "/api/settings", set)).await;
+    let p = json(
+        send(
+            &s,
+            post(
+                "/api/clips/1/bake/preview",
+                serde_json::json!({ "mode": "accurate" }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        (p["changes"].clone(), p["tracksAfter"].clone()),
+        (true.into(), 2.into())
+    );
+    let res = send(
+        &s,
+        post(
+            "/api/clips/1/bake",
+            serde_json::json!({ "mode": "accurate" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    wait_for("bake", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        let bake: Vec<_> = jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|j| j["kind"] == "bake")
+            .collect();
+        assert!(bake.iter().all(|j| j["state"] != "failed"), "{bake:?}");
+        bake.first().is_some_and(|j| j["state"] == "done")
+    })
+    .await;
+
+    let detail = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(detail["segments"], serde_json::json!([]));
+    let labels: Vec<_> = detail["tracks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["label"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(labels, ["Game", "Discord"]);
+    let baked = s.core.library.resolve(detail["filePath"].as_str().unwrap());
+    assert!(baked.to_string_lossy().ends_with("bake me.mp4"));
+    assert!(!file.exists());
+    let p = probe(&baked);
+    assert_eq!((streams(&p, "video"), streams(&p, "audio")), (1, 2));
+    assert!((seconds(&p) - 1.0).abs() < 0.1, "{}", seconds(&p));
+    let trash = s.core.library.root.join("trash").join("baked");
+    let kept: Vec<_> = std::fs::read_dir(&trash).unwrap().collect();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        std::fs::read(kept[0].as_ref().unwrap().path()).unwrap(),
+        old_bytes
+    );
+
+    // Delete waits for the rebuilt cache, then moves the file to the trash.
+    wait_for("cache rebuilt", async || {
+        let d = json(send(&s, get("/api/clips/1")).await).await;
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        d["cacheReady"] == true
+            && jobs
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|j| j["state"] != "queued" && j["state"] != "running")
+    })
+    .await;
+    let res = send(&s, request("DELETE", "/api/clips/1", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!baked.exists());
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    assert_eq!(clips, serde_json::json!([]));
+    let gone: Vec<_> = std::fs::read_dir(s.core.library.root.join("trash").join("clips"))
+        .unwrap()
+        .collect();
+    assert_eq!(gone.len(), 1);
+}

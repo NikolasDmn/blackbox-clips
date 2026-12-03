@@ -2,6 +2,7 @@
 //! HTTP. The desktop shell and the server binary are thin wrappers around this.
 
 pub mod app;
+pub mod bake;
 pub mod copy;
 pub mod db;
 pub mod edit;
@@ -12,6 +13,7 @@ pub mod library;
 pub mod media;
 pub mod organize;
 pub mod server;
+pub mod settings;
 pub mod token;
 pub mod waveform;
 

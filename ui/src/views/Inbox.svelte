@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, type InboxEntry, type InboxStatus } from '../lib/api';
   import { bytes, date } from '../lib/format';
+  import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
 
@@ -10,6 +11,10 @@
   let newPath = $state('');
   let message = $state('');
   let busy = $state(false);
+  /** Null until the user touches it; then their choice beats the setting. */
+  let deleteChoice = $state<boolean | null>(null);
+  const deleteOriginals = $derived(deleteChoice ?? store.settings?.deleteOriginals ?? false);
+  let confirming = $state(false);
 
   const games = $derived.by(() => {
     const counts = new Map<string, number>();
@@ -69,12 +74,18 @@
     }
   }
 
-  const importSelected = () =>
-    run(async () => {
-      const { queued } = await api.importPaths([...selected]);
+  const importSelected = () => {
+    if (deleteOriginals && !confirming) {
+      confirming = true;
+      return;
+    }
+    confirming = false;
+    return run(async () => {
+      const { queued } = await api.importPaths([...selected], deleteOriginals);
       selected = new Set();
       message = `${queued} clip${queued === 1 ? '' : 's'} queued for import.`;
     });
+  };
 
   const addTyped = () =>
     run(async () => {
@@ -209,10 +220,15 @@
 
     <div class="actions">
       <span class="muted small">
-        {chosen.length} selected · {bytes(chosenBytes)}. Clips are copied into the library; the originals stay where
-        they are.
+        {chosen.length} selected · {bytes(chosenBytes)}. Clips are copied into the library{deleteOriginals
+          ? '. Each original goes to the system trash once its copy checks out.'
+          : '; the originals stay where they are.'}
       </span>
       <div class="grow"></div>
+      <label class="small delete">
+        <input type="checkbox" checked={deleteOriginals} onchange={(e) => (deleteChoice = e.currentTarget.checked)} />
+        Delete originals after import
+      </label>
       <button class="primary" onclick={importSelected} disabled={busy || chosen.length === 0}>
         Import {chosen.length || ''} clip{chosen.length === 1 ? '' : 's'}
       </button>
@@ -220,7 +236,34 @@
   </div>
 </div>
 
+{#if confirming}
+  <Confirm
+    title="Delete originals"
+    action="Import and delete {chosen.length} original{chosen.length === 1 ? '' : 's'}"
+    danger
+    onconfirm={importSelected}
+    oncancel={() => (confirming = false)}
+  >
+    <p>
+      After each clip is copied, its size and hash are checked against the original. Only then does the original move to
+      the system trash ({bytes(chosenBytes)} in all).
+    </p>
+    <p>
+      The library copy becomes the only copy. If a check fails the original stays where it is. You can restore the
+      originals from the system trash until it is emptied.
+    </p>
+  </Confirm>
+{/if}
+
 <style>
+  .delete {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .delete input {
+    accent-color: var(--bad);
+  }
   .app {
     height: 100vh;
     display: flex;

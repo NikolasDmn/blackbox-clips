@@ -3,3 +3,4 @@ node_modules
 /ui/dist
 /fixtures
 /desktop/gen
+/desktop/bin

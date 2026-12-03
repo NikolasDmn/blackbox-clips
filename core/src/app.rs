@@ -19,9 +19,13 @@ pub enum Event {
     Jobs,
     Inbox,
     Library,
+    Settings,
 }
 
 pub type FolderPicker = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+
+/// Turns starting at sign-in on or off. Only the desktop shell has one.
+pub type Autostart = Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
 
 pub struct Core {
     pub library: Library,
@@ -34,6 +38,8 @@ pub struct Core {
     pub(crate) inbox: RwLock<Vec<InboxEntry>>,
     /// Native folder dialog, only in the desktop shell.
     pub folder_picker: Option<FolderPicker>,
+    /// Set by the desktop shell once its window system is up.
+    pub autostart: std::sync::OnceLock<Autostart>,
 }
 
 pub fn now() -> String {
@@ -58,6 +64,8 @@ impl Core {
                 let _ = std::fs::remove_file(e.path());
             }
         }
+        // A user-chosen ffmpeg folder wins over the bundled tools.
+        let tools = crate::settings::tools_override(&crate::settings::load(&conn)).unwrap_or(tools);
         let (events, _) = broadcast::channel(64);
         Ok(Arc::new(Self {
             library,
@@ -69,6 +77,7 @@ impl Core {
             cancelled: Mutex::new(HashSet::new()),
             inbox: RwLock::new(Vec::new()),
             folder_picker,
+            autostart: std::sync::OnceLock::new(),
         }))
     }
 
@@ -91,6 +100,7 @@ impl Core {
     /// Start the job workers and the source folder watcher.
     pub fn start(self: &Arc<Self>, workers: usize) {
         crate::jobs::backfill_waveforms(self);
+        crate::bake::purge_baked(self);
         for _ in 0..workers.max(1) {
             let core = self.clone();
             tokio::spawn(async move { crate::jobs::worker(core).await });
