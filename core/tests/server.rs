@@ -712,3 +712,181 @@ async fn saves_segments_and_mix() {
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert_eq!(json(res).await["error"], "segments overlap");
 }
+
+fn probe(path: &Path) -> serde_json::Value {
+    let out = std::process::Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_format",
+            "-show_streams",
+            "-of",
+            "json",
+        ])
+        .arg(path)
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn streams(p: &serde_json::Value, kind: &str) -> usize {
+    p["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["codec_type"] == kind)
+        .count()
+}
+
+fn seconds(p: &serde_json::Value) -> f64 {
+    p["format"]["duration"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exports_separate_and_joined_files() {
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg not found");
+        return;
+    }
+    let s = setup();
+    let file = s
+        .core
+        .library
+        .clips_dir()
+        .join("Apex")
+        .join("it's a clip.mkv");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    make_clip(&file);
+    let rel = s.core.library.relative(&file);
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Apex')", [])?;
+            c.execute(
+                "insert into clip (id, game_id, name, file_path, content_hash, added_at, duration_ms, width, height, fps)
+                 values (1, 1, 'Big \"clutch\"', ?1, 'h', '2026-01-01', 2000, 320, 180, 30)",
+                [rel],
+            )?;
+            c.execute_batch(
+                "insert into audio_track (clip_id, idx, label) values (1, 0, 'Game'), (1, 1, 'Mic'), (1, 2, 'Discord');",
+            )
+        })
+        .unwrap();
+    s.core.start(1);
+
+    let segs =
+        serde_json::json!([{ "startMs": 1200, "endMs": 2000 }, { "startMs": 0, "endMs": 800 }]);
+    send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/segments",
+            serde_json::json!({ "segments": segs }),
+        ),
+    )
+    .await;
+    send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/mix",
+            serde_json::json!({ "tracks": [{ "idx": 1, "gain": 1.0, "muted": true }] }),
+        ),
+    )
+    .await;
+
+    let est = json(
+        send(
+            &s,
+            post("/api/clips/1/export/estimate", serde_json::json!({})),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(est["files"], 2);
+    assert_eq!(est["video"], "copy");
+    assert_eq!(est["audioTracks"], 2);
+
+    // Separate, fast: two files, muted track dropped.
+    let res = json(send(&s, post("/api/clips/1/export", serde_json::json!({}))).await).await;
+    assert_eq!(res["queued"], 2);
+    // Joined, frame-accurate, mixed down, with a size limit (two passes).
+    let res = json(
+        send(
+            &s,
+            post(
+                "/api/clips/1/export",
+                serde_json::json!({ "output": "joined", "mode": "accurate", "mixdown": true, "sizeLimitMb": 1.0, "audioKbps": 64 }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["queued"], 1);
+
+    wait_for("three exports", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        let exports: Vec<_> = jobs
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|j| j["kind"] == "export")
+            .collect();
+        assert!(
+            exports.iter().all(|j| j["state"] != "failed"),
+            "{exports:?}"
+        );
+        exports.len() == 3 && exports.iter().all(|j| j["state"] == "done")
+    })
+    .await;
+
+    let dir = s.core.library.exports_dir().join("Apex");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "Big _clutch_ (1).mp4",
+            "Big _clutch_ (2).mp4",
+            "Big _clutch_.mp4"
+        ],
+        "no partial files left"
+    );
+
+    let first = probe(&dir.join("Big _clutch_ (1).mp4"));
+    assert_eq!((streams(&first, "video"), streams(&first, "audio")), (1, 2));
+    assert!((seconds(&first) - 0.8).abs() < 0.15, "{}", seconds(&first));
+    let titles: Vec<_> = first["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["codec_type"] == "audio")
+        .filter_map(|s| s["tags"]["handler_name"].as_str())
+        .collect();
+    assert_eq!(titles, ["Game", "Discord"]);
+
+    let joined = probe(&dir.join("Big _clutch_.mp4"));
+    assert_eq!(
+        (streams(&joined, "video"), streams(&joined, "audio")),
+        (1, 1)
+    );
+    assert!((seconds(&joined) - 1.6).abs() < 0.1, "{}", seconds(&joined));
+    assert!(
+        std::fs::metadata(dir.join("Big _clutch_.mp4"))
+            .unwrap()
+            .len()
+            < 1_000_000
+    );
+
+    let rows = json(send(&s, get("/api/clips/1/exports")).await).await;
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(
+        std::fs::read_dir(s.core.library.tmp_dir())
+            .unwrap()
+            .next()
+            .is_none(),
+        "tmp is clean"
+    );
+}

@@ -78,6 +78,10 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
         .route("/api/clips/{id}/mix", put(set_mix))
+        .route("/api/clips/{id}/export", post(start_export))
+        .route("/api/clips/{id}/export/estimate", post(estimate_export))
+        .route("/api/clips/{id}/exports", get(list_exports))
+        .route("/api/presets", get(presets))
         .route("/api/people", get(people).post(create_person))
         .route(
             "/api/people/{id}",
@@ -531,6 +535,124 @@ async fn set_mix(
 ) -> ApiResult<serde_json::Value> {
     change(&core, |c| edit::set_mix(c, id, &b.tracks))?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preset {
+    id: i64,
+    name: String,
+    height: Option<u32>,
+    fps: Option<f64>,
+    video_kbps: Option<u32>,
+    audio_kbps: Option<u32>,
+    size_limit_mb: Option<f64>,
+}
+
+async fn presets(State(core): State<AppState>) -> ApiResult<Vec<Preset>> {
+    Ok(Json(core.db(|c| {
+        c.prepare(
+            "select id, name, height, fps, video_kbps, audio_kbps, size_limit_mb from preset order by id",
+        )?
+        .query_map([], |r| {
+            Ok(Preset {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                height: r.get(2)?,
+                fps: r.get(3)?,
+                video_kbps: r.get(4)?,
+                audio_kbps: r.get(5)?,
+                size_limit_mb: r.get(6)?,
+            })
+        })?
+        .collect()
+    })?))
+}
+
+fn export_info(core: &Core, id: i64) -> Result<crate::export::ClipInfo, ApiError> {
+    jobs::export_info(core, id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))
+}
+
+fn check_settings(s: &crate::export::Settings) -> Result<(), ApiError> {
+    if s.size_limit_mb.is_some_and(|l| !(l > 0.0 && l < 100_000.0)) {
+        return Err(bad("size limit must be above 0"));
+    }
+    if s.height.is_some_and(|h| !(144..=4320).contains(&h)) {
+        return Err(bad("height must be between 144 and 4320"));
+    }
+    if s.fps.is_some_and(|f| !(f > 1.0 && f <= 240.0)) {
+        return Err(bad("frame rate must be between 1 and 240"));
+    }
+    if s.video_kbps.is_some_and(|k| !(100..=200_000).contains(&k)) {
+        return Err(bad("video bitrate must be between 100 and 200000 kbps"));
+    }
+    if !(32..=512).contains(&s.audio_kbps) {
+        return Err(bad("audio bitrate must be between 32 and 512 kbps"));
+    }
+    Ok(())
+}
+
+async fn estimate_export(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(settings): Json<crate::export::Settings>,
+) -> ApiResult<crate::export::Estimate> {
+    check_settings(&settings)?;
+    let info = export_info(&core, id)?;
+    Ok(Json(crate::export::estimate(&info, &settings)))
+}
+
+async fn start_export(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(settings): Json<crate::export::Settings>,
+) -> ApiResult<serde_json::Value> {
+    check_settings(&settings)?;
+    let info = export_info(&core, id)?;
+    let outputs = crate::export::outputs(&info.segments, settings.output);
+    for (segments, part) in &outputs {
+        jobs::enqueue(
+            &core,
+            &jobs::JobKind::Export {
+                clip_id: id,
+                segments: segments.clone(),
+                settings: settings.clone(),
+                part: *part,
+            },
+        )?;
+    }
+    Ok(Json(serde_json::json!({ "queued": outputs.len() })))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExportRow {
+    id: i64,
+    file_path: String,
+    created_at: String,
+    exists: bool,
+}
+
+async fn list_exports(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<Vec<ExportRow>> {
+    Ok(Json(core.db(|c| {
+        c.prepare(
+            "select id, file_path, created_at from export where clip_id = ?1 order by id desc limit 20",
+        )?
+        .query_map([id], |r| {
+            let path: String = r.get(1)?;
+            Ok(ExportRow {
+                id: r.get(0)?,
+                exists: Path::new(&path).is_file(),
+                file_path: path,
+                created_at: r.get(2)?,
+            })
+        })?
+        .collect()
+    })?))
 }
 
 async fn people(State(core): State<AppState>) -> ApiResult<Vec<organize::Person>> {

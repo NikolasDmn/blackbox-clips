@@ -5,6 +5,7 @@ pub mod app;
 pub mod copy;
 pub mod db;
 pub mod edit;
+pub mod export;
 pub mod inbox;
 pub mod jobs;
 pub mod library;

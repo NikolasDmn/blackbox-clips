@@ -8,6 +8,7 @@
     import: 'Import',
     build_cache: 'Prepare playback',
     waveforms: 'Waveforms',
+    export: 'Export',
     unknown: 'Job',
   } as const;
 </script>
@@ -33,7 +34,7 @@
           <div class="bar"><div style:width="{job.progress * 100}%"></div></div>
         {/if}
         {#if job.error}
-          <div class="error mono">{job.error}</div>
+          <div class="error mono" class:note={job.state === 'done'}>{job.error}</div>
         {/if}
       </div>
     {:else}
@@ -102,6 +103,9 @@
     font-size: 11px;
     margin-top: 4px;
     word-break: break-word;
+  }
+  .error.note {
+    color: var(--warn);
   }
   .muted {
     color: var(--muted);

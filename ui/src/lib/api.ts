@@ -152,6 +152,56 @@ export interface TrackMix {
   muted: boolean;
 }
 
+export interface Preset {
+  id: number;
+  name: string;
+  height: number | null;
+  fps: number | null;
+  videoKbps: number | null;
+  audioKbps: number | null;
+  sizeLimitMb: number | null;
+}
+
+export interface ExportSettings {
+  output: 'separate' | 'joined';
+  mode: 'fast' | 'accurate';
+  mixdown: boolean;
+  keepMuted: boolean;
+  height: number | null;
+  fps: number | null;
+  sizeLimitMb: number | null;
+  videoKbps: number | null;
+  audioKbps: number;
+}
+
+export interface QualityWarning {
+  floorKbps: number;
+  maxDurationS: number;
+  stepDownHeight: number | null;
+  neededMb: number;
+}
+
+export interface ExportEstimate {
+  files: number;
+  durationMs: number;
+  video: 'copy' | 'h264';
+  videoKbps: number | null;
+  audioKbps: number;
+  audioTracks: number;
+  height: number | null;
+  fps: number | null;
+  estimatedBytes: number | null;
+  snapsToKeyframe: boolean;
+  warning: QualityWarning | null;
+}
+
+export interface ExportRow {
+  id: number;
+  filePath: string;
+  createdAt: string;
+  exists: boolean;
+}
+
 export interface Waveforms {
   peaksPerSecond: number;
   /** One list per track, each peak 0 to 255. */
@@ -178,7 +228,7 @@ export interface InboxEntry {
 
 export interface Job {
   id: number;
-  kind: 'import' | 'build_cache' | 'waveforms' | 'unknown';
+  kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'unknown';
   label: string;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
@@ -244,6 +294,11 @@ export const api = {
     const res = await fetch(cacheUrl(id, 'waveforms.json'), { cache: 'no-store' });
     return res.ok ? ((await res.json()) as Waveforms) : null;
   },
+  presets: () => getJson<Preset[]>('/api/presets'),
+  estimateExport: (id: number, s: ExportSettings) =>
+    request<ExportEstimate>('POST', `/api/clips/${id}/export/estimate`, s),
+  startExport: (id: number, s: ExportSettings) => request<{ queued: number }>('POST', `/api/clips/${id}/export`, s),
+  exports: (id: number) => getJson<ExportRow[]>(`/api/clips/${id}/exports`),
   people: () => getJson<Person[]>('/api/people'),
   createPerson: (name: string, aliases: string[] = []) => request<Person>('POST', '/api/people', { name, aliases }),
   updatePerson: (id: number, patch: { name?: string; aliases?: string[] }) =>
