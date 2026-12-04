@@ -1749,3 +1749,62 @@ async fn inbox_previews_and_local_imports_are_limited() {
     .await;
     assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
 }
+
+/// Stands in for the desktop updater: it answers a check at once.
+struct FakeUpdater(std::sync::Weak<Core>);
+
+impl blackbox_core::app::Updater for FakeUpdater {
+    fn check(&self) {
+        if let Some(core) = self.0.upgrade() {
+            core.set_update(blackbox_core::app::UpdateState {
+                status: blackbox_core::app::UpdateStatus::Available,
+                version: Some("9.9.9".into()),
+                notes: Some("New things.".into()),
+                ..Default::default()
+            });
+        }
+    }
+    fn install(&self) {
+        if let Some(core) = self.0.upgrade() {
+            core.set_update(blackbox_core::app::UpdateState {
+                status: blackbox_core::app::UpdateStatus::Downloading,
+                progress: Some(0.0),
+                ..Default::default()
+            });
+        }
+    }
+}
+
+#[tokio::test]
+async fn updates_only_where_the_shell_supports_them() {
+    let s = setup();
+    let v = json(send(&s, get("/api/update")).await).await;
+    assert_eq!(v["supported"], false);
+    assert_eq!(v["status"], "idle");
+    assert_eq!(v["current"], env!("CARGO_PKG_VERSION"));
+    let res = send(&s, post("/api/update/check", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+
+    let _ = s
+        .core
+        .updater
+        .set(std::sync::Arc::new(FakeUpdater(std::sync::Arc::downgrade(
+            &s.core,
+        ))));
+    // Nothing to install before a check found something.
+    let res = send(&s, post("/api/update/install", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let res = send(&s, post("/api/update/check", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = json(send(&s, get("/api/update")).await).await;
+    assert_eq!(v["supported"], true);
+    assert_eq!(v["status"], "available");
+    assert_eq!(v["version"], "9.9.9");
+    let res = send(&s, post("/api/update/install", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let v = json(send(&s, get("/api/update")).await).await;
+    assert_eq!(v["status"], "downloading");
+    // The check at start can be turned off.
+    let v = json(send(&s, get("/api/settings")).await).await;
+    assert_eq!(v["checkUpdates"], true);
+}

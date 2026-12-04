@@ -35,6 +35,9 @@ pub struct AppSettings {
     pub av_offset_ms: i32,
     /// Desktop only: open in the background at sign-in.
     pub start_at_login: bool,
+    /// Desktop only: look for a newer version when the app starts. It only
+    /// tells; nothing is downloaded until the user presses Update.
+    pub check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -47,6 +50,7 @@ impl Default for AppSettings {
             size_warnings: true,
             av_offset_ms: 0,
             start_at_login: false,
+            check_updates: true,
         }
     }
 }

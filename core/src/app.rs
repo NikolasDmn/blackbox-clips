@@ -20,6 +20,41 @@ pub enum Event {
     Inbox,
     Library,
     Settings,
+    Update,
+}
+
+/// Where the check for a newer version stands. Only the desktop shell can
+/// check; the core keeps the answer so the UI can read it over HTTP.
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateStatus {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Error,
+}
+
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateState {
+    pub status: UpdateStatus,
+    /// The newer version, when one was found.
+    pub version: Option<String>,
+    /// Release notes of the newer version.
+    pub notes: Option<String>,
+    /// Download progress from 0 to 1, when the size is known.
+    pub progress: Option<f64>,
+    pub error: Option<String>,
+}
+
+/// Checks for and installs a newer version. Only the desktop shell has one.
+/// Both calls return at once; the result arrives through [`Core::set_update`].
+pub trait Updater: Send + Sync {
+    fn check(&self);
+    fn install(&self);
 }
 
 /// Native folder dialog with the given title.
@@ -50,6 +85,9 @@ pub struct Core {
     pub relocated: Mutex<Option<PathBuf>>,
     /// File manager and clipboard actions, set by the desktop shell.
     pub desktop: std::sync::OnceLock<Arc<dyn Desktop>>,
+    /// Set by the desktop shell where updates are supported.
+    pub updater: std::sync::OnceLock<Arc<dyn Updater>>,
+    pub update: Mutex<UpdateState>,
 }
 
 /// Things only a desktop shell can do with files. Paths always come from the
@@ -139,6 +177,8 @@ impl Core {
             restart: std::sync::OnceLock::new(),
             relocated: Mutex::new(None),
             desktop: std::sync::OnceLock::new(),
+            updater: std::sync::OnceLock::new(),
+            update: Mutex::new(UpdateState::default()),
         }))
     }
 
@@ -167,6 +207,19 @@ impl Core {
         {
             let _ = writeln!(f, "{} {}", now(), msg.replace('\n', " "));
         }
+    }
+
+    /// Record what the updater found and tell the UI.
+    pub fn set_update(&self, state: UpdateState) {
+        *self.update.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        self.emit(Event::Update);
+    }
+
+    pub fn update_state(&self) -> UpdateState {
+        self.update
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub fn emit(&self, event: Event) {

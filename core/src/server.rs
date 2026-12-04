@@ -132,6 +132,9 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/jobs/clear", post(jobs_clear))
         .route("/api/jobs/cancel-all", post(jobs_cancel_all))
         .route("/api/about", get(about))
+        .route("/api/update", get(update_state))
+        .route("/api/update/check", post(update_check))
+        .route("/api/update/install", post(update_install))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/api/clips/{id}/prepare", post(retry_prep))
@@ -1351,6 +1354,46 @@ struct About {
     logs_dir: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateView {
+    /// False where this shell can't update itself (browser, Linux for now).
+    supported: bool,
+    current: &'static str,
+    #[serde(flatten)]
+    state: crate::app::UpdateState,
+}
+
+async fn update_state(State(core): State<AppState>) -> Json<UpdateView> {
+    Json(UpdateView {
+        supported: core.updater.get().is_some(),
+        current: env!("CARGO_PKG_VERSION"),
+        state: core.update_state(),
+    })
+}
+
+fn updater(core: &Core) -> Result<Arc<dyn crate::app::Updater>, ApiError> {
+    core.updater.get().cloned().ok_or_else(|| {
+        ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "updates are only available in the Windows app".into(),
+        )
+    })
+}
+
+async fn update_check(State(core): State<AppState>) -> ApiResult<serde_json::Value> {
+    updater(&core)?.check();
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn update_install(State(core): State<AppState>) -> ApiResult<serde_json::Value> {
+    if core.update_state().status != crate::app::UpdateStatus::Available {
+        return Err(bad("no update is ready to install"));
+    }
+    updater(&core)?.install();
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn about(State(core): State<AppState>) -> Json<About> {
     let run = crate::media::command(&core.tools.ffmpeg)
         .arg("-version")
@@ -1410,6 +1453,7 @@ async fn events(
             Ok(Event::Inbox) => "inbox",
             Ok(Event::Library) => "library",
             Ok(Event::Settings) => "settings",
+            Ok(Event::Update) => "update",
             Err(_) => "all",
         };
         // Browsers drop events with no data, so send the name as data too.
