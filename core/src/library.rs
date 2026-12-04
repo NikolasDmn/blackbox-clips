@@ -6,11 +6,18 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Debug)]
 pub struct Library {
     pub root: PathBuf,
+    /// The small file outside the library that remembers where it is. None
+    /// when the location was given on the command line or in
+    /// `BLACKBOX_LIBRARY`, which the app cannot change.
+    pub pointer: Option<PathBuf>,
 }
 
 impl Library {
     pub fn open(root: impl Into<PathBuf>) -> std::io::Result<Self> {
-        let lib = Self { root: root.into() };
+        let lib = Self {
+            root: root.into(),
+            pointer: None,
+        };
         for dir in [
             lib.clips_dir(),
             lib.cache_root(),
@@ -58,16 +65,55 @@ impl Library {
     }
 }
 
-/// Library location: `BLACKBOX_LIBRARY` if set, else "Blackbox Clips" in the
-/// user's Videos folder (or home folder).
+/// Library location: `BLACKBOX_LIBRARY` if set, else the folder chosen in
+/// Settings, else "Blackbox Clips" in the user's Videos folder (or home).
 pub fn default_root() -> PathBuf {
     if let Some(dir) = std::env::var_os("BLACKBOX_LIBRARY") {
         return dir.into();
     }
-    dirs::video_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("Blackbox Clips")
+    pointer_path()
+        .and_then(|p| read_pointer(&p))
+        .unwrap_or_else(|| {
+            dirs::video_dir()
+                .or_else(dirs::home_dir)
+                .unwrap_or_else(|| PathBuf::from("."))
+                .join("Blackbox Clips")
+        })
+}
+
+/// Open the library at its usual location, which the user can change.
+pub fn open_default() -> std::io::Result<Library> {
+    let mut lib = Library::open(default_root())?;
+    if std::env::var_os("BLACKBOX_LIBRARY").is_none() {
+        lib.pointer = pointer_path();
+    }
+    Ok(lib)
+}
+
+/// Where the chosen library location is kept: the app's config folder.
+/// The library's own database cannot hold it, since it lives inside.
+pub fn pointer_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("Blackbox Clips").join("library-location.txt"))
+}
+
+pub fn read_pointer(file: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let line = text.lines().next()?.trim();
+    (!line.is_empty()).then(|| PathBuf::from(line))
+}
+
+pub fn write_pointer(file: &Path, root: &Path) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = file.with_extension("tmp");
+    std::fs::write(&tmp, format!("{}\n", root.display()))?;
+    std::fs::rename(tmp, file)
+}
+
+/// True when `dir` holds a Blackbox Clips library.
+pub fn is_library(dir: &Path) -> bool {
+    dir.join("blackbox.db").is_file()
 }
 
 /// A file or folder name that is safe on Windows and Linux: keeps letters

@@ -12,9 +12,11 @@ pub mod jobs;
 pub mod library;
 pub mod media;
 pub mod organize;
+pub mod relocate;
 pub mod server;
 pub mod settings;
 pub mod token;
+pub mod upload;
 pub mod waveform;
 
 pub use app::Core;

@@ -82,16 +82,13 @@ fn main() {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let library_root = arg("--library")
-        .map(PathBuf::from)
-        .unwrap_or_else(blackbox_core::library::default_root);
-    let library =
-        blackbox_core::Library::open(&library_root).expect("cannot create the library folder");
-    let picker: blackbox_core::app::FolderPicker = Arc::new(|| {
-        rfd::FileDialog::new()
-            .set_title("Add a clips folder")
-            .pick_folder()
-    });
+    let library = match arg("--library") {
+        Some(dir) => blackbox_core::Library::open(PathBuf::from(dir)),
+        None => blackbox_core::library::open_default(),
+    }
+    .expect("cannot create the library folder");
+    let picker: blackbox_core::app::FolderPicker =
+        Arc::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_folder());
     let core =
         blackbox_core::Core::open(library, blackbox_core::media::Tools::locate(), Some(picker))
             .expect("cannot open the library database");
@@ -147,6 +144,8 @@ fn main() {
             if let Err(e) = synced {
                 eprintln!("cannot update start at sign-in: {e}");
             }
+            let restart_handle = app.handle().clone();
+            let _ = core.restart.set(Arc::new(move || restart_handle.restart()));
             let _ = core.autostart.set(Arc::new(move |on| {
                 let l = handle.autolaunch();
                 if on { l.enable() } else { l.disable() }.map_err(|e| e.to_string())
@@ -164,6 +163,9 @@ fn main() {
                 .min_inner_size(960.0, 600.0)
                 .initialization_script(&init)
                 .visible(!background)
+                // Let dropped files reach the page as normal HTML drops, so
+                // the UI uploads them the same way as in a browser.
+                .disable_drag_drop_handler()
                 .build()?;
             if background {
                 tray(app)?;

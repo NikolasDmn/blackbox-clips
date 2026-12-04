@@ -22,7 +22,11 @@ pub enum Event {
     Settings,
 }
 
-pub type FolderPicker = Arc<dyn Fn() -> Option<PathBuf> + Send + Sync>;
+/// Native folder dialog with the given title.
+pub type FolderPicker = Arc<dyn Fn(&str) -> Option<PathBuf> + Send + Sync>;
+
+/// Restarts the app. Only the desktop shell has one.
+pub type Restart = Arc<dyn Fn() + Send + Sync>;
 
 /// Turns starting at sign-in on or off. Only the desktop shell has one.
 pub type Autostart = Arc<dyn Fn(bool) -> Result<(), String> + Send + Sync>;
@@ -40,6 +44,10 @@ pub struct Core {
     pub folder_picker: Option<FolderPicker>,
     /// Set by the desktop shell once its window system is up.
     pub autostart: std::sync::OnceLock<Autostart>,
+    pub restart: std::sync::OnceLock<Restart>,
+    /// Set once the library was copied or switched to another folder; the
+    /// app uses it from the next start.
+    pub relocated: Mutex<Option<PathBuf>>,
 }
 
 pub fn now() -> String {
@@ -78,6 +86,8 @@ impl Core {
             inbox: RwLock::new(Vec::new()),
             folder_picker,
             autostart: std::sync::OnceLock::new(),
+            restart: std::sync::OnceLock::new(),
+            relocated: Mutex::new(None),
         }))
     }
 
@@ -101,6 +111,7 @@ impl Core {
     pub fn start(self: &Arc<Self>, workers: usize) {
         crate::jobs::backfill_waveforms(self);
         crate::bake::purge_baked(self);
+        crate::upload::purge_orphans(self);
         for _ in 0..workers.max(1) {
             let core = self.clone();
             tokio::spawn(async move { crate::jobs::worker(core).await });

@@ -103,6 +103,13 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/inbox", get(inbox_list))
         .route("/api/inbox/rescan", post(rescan))
         .route("/api/import", post(import))
+        .route(
+            "/api/import/file",
+            post(import_file).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/api/library/location", post(change_location))
+        .route("/api/restart", post(restart))
+        .route("/api/pick-folder", post(pick_folder))
         .route("/api/jobs", get(job_list))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/events", get(events))
@@ -248,6 +255,11 @@ struct LibraryInfo {
     size_bytes: i64,
     can_pick_folders: bool,
     can_start_at_login: bool,
+    /// False when `--library` or `BLACKBOX_LIBRARY` fixes the location.
+    can_change_location: bool,
+    can_restart: bool,
+    /// Where the library will be after a restart, once it was changed.
+    pending_location: Option<String>,
 }
 
 async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
@@ -264,6 +276,14 @@ async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
         size_bytes,
         can_pick_folders: core.folder_picker.is_some(),
         can_start_at_login: core.autostart.get().is_some(),
+        can_change_location: core.library.pointer.is_some(),
+        can_restart: core.restart.get().is_some(),
+        pending_location: core
+            .relocated
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
     }))
 }
 
@@ -820,13 +840,37 @@ async fn pick_source(State(core): State<AppState>) -> ApiResult<serde_json::Valu
             "no folder dialog here".into(),
         ));
     };
-    let picked = tokio::task::spawn_blocking(move || picker())
+    let picked = tokio::task::spawn_blocking(move || picker("Add a clips folder"))
         .await
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(p) = &picked {
         add_source_path(&core, p)?;
     }
     Ok(Json(serde_json::json!({ "added": picked.is_some() })))
+}
+
+#[derive(Deserialize)]
+struct PickRequest {
+    title: String,
+}
+
+/// Native folder dialog for any folder choice, such as the library location.
+async fn pick_folder(
+    State(core): State<AppState>,
+    Json(req): Json<PickRequest>,
+) -> ApiResult<serde_json::Value> {
+    let Some(picker) = core.folder_picker.clone() else {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "no folder dialog here".into(),
+        ));
+    };
+    let picked = tokio::task::spawn_blocking(move || picker(&req.title))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "path": picked.map(|p| p.to_string_lossy().into_owned())
+    })))
 }
 
 async fn remove_source(
@@ -877,6 +921,7 @@ async fn import(
                 path: entry.path.clone(),
                 game: entry.game.clone(),
                 delete_original: req.delete_originals,
+                uploaded: false,
             },
         )?;
         queued += 1;
@@ -945,6 +990,65 @@ async fn delete_clip(
     Ok(Json(serde_json::json!({
         "movedTo": moved.map(|p| p.to_string_lossy().into_owned())
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileQuery {
+    name: String,
+    game: String,
+    modified_ms: Option<i64>,
+}
+
+/// One video file sent as the request body, from drag and drop or the file
+/// picker. It is staged in the library and imported like an inbox file.
+async fn import_file(
+    State(core): State<AppState>,
+    axum::extract::Query(q): axum::extract::Query<FileQuery>,
+    body: axum::body::Body,
+) -> ApiResult<serde_json::Value> {
+    crate::upload::receive(&core, &q.name, &q.game, q.modified_ms, body)
+        .await
+        .map_err(bad)?;
+    Ok(Json(serde_json::json!({ "queued": 1 })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum LocationMode {
+    Move,
+    Switch,
+}
+
+#[derive(Deserialize)]
+struct LocationRequest {
+    path: String,
+    mode: LocationMode,
+}
+
+async fn change_location(
+    State(core): State<AppState>,
+    Json(req): Json<LocationRequest>,
+) -> ApiResult<serde_json::Value> {
+    match req.mode {
+        LocationMode::Move => crate::relocate::start_move(&core, &req.path).map_err(bad)?,
+        LocationMode::Switch => {
+            crate::relocate::switch(&core, &req.path).map_err(bad)?;
+        }
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn restart(State(core): State<AppState>) -> ApiResult<serde_json::Value> {
+    let Some(restart) = core.restart.get().cloned() else {
+        return Err(bad("restart the server to apply this"));
+    };
+    // Answer first; the shell restarts a moment later.
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        restart();
+    });
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn job_list(State(core): State<AppState>) -> Json<Vec<jobs::JobView>> {
