@@ -82,6 +82,9 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/clips/bulk", post(bulk_update))
         .route("/api/clips/bulk/remove", post(bulk_remove))
+        .route("/api/trash", get(trash_list))
+        .route("/api/trash/{id}/restore", post(trash_restore))
+        .route("/api/trash/empty", post(trash_empty))
         .route("/api/clips/{id}/people", put(set_clip_people))
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
@@ -590,6 +593,32 @@ async fn bulk_remove(
     }
     Ok(Json(
         serde_json::json!({ "removed": removed, "kept": kept }),
+    ))
+}
+
+async fn trash_list(State(core): State<AppState>) -> ApiResult<Vec<crate::trash::Item>> {
+    Ok(Json(crate::trash::list(&core)?))
+}
+
+async fn trash_restore(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    let clip = crate::trash::restore(&core, id).map_err(bad)?;
+    Ok(Json(serde_json::json!({ "id": clip })))
+}
+
+#[derive(Deserialize)]
+struct EmptyBody {
+    ids: Option<Vec<i64>>,
+}
+
+async fn trash_empty(
+    State(core): State<AppState>,
+    Json(b): Json<EmptyBody>,
+) -> ApiResult<crate::trash::Emptied> {
+    Ok(Json(
+        crate::trash::empty(&core, b.ids.as_deref()).map_err(bad)?,
     ))
 }
 

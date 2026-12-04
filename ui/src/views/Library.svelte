@@ -340,6 +340,7 @@
     <span>{store.library?.clipCount ?? 0} clips</span>
     <span>{store.activeJobs} jobs running</span>
     <div class="grow"></div>
+    <a class="footlink" href="#/trash">Trash</a>
     {#if store.library?.canReveal}
       <button class="footlink" onclick={() => void api.reveal({ target: 'exports' })}>Exports folder</button>
       <button class="footlink" title="Open the library folder" onclick={() => void api.reveal({ target: 'library' })}>
@@ -361,10 +362,8 @@
     onconfirm={remove}
     oncancel={() => (removing = null)}
   >
-    <p>
-      “{r.name}” leaves the library with its people, tags, cuts and mix. Exports already made are not touched.
-    </p>
-    <p>The library file moves to the library's trash folder, where you can still get it back.</p>
+    <p>“{r.name}” leaves the library. Exports already made are not touched.</p>
+    <p>The file moves to Trash, and Restore there brings it back with its people, tags, cuts and mix.</p>
     {#if removeError}<p class="bad">{removeError}</p>{/if}
   </Confirm>
 {/if}

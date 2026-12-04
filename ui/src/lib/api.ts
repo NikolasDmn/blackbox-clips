@@ -318,6 +318,16 @@ export interface Person {
   count: number;
 }
 
+export interface TrashItem {
+  id: number | null;
+  name: string;
+  game: string;
+  file: string | null;
+  sizeBytes: number | null;
+  removedAt: string | null;
+  restorable: boolean;
+}
+
 export interface Tag {
   id: number;
   name: string;
@@ -380,6 +390,10 @@ export const api = {
     ids: number[],
     change: { addTags?: string[]; addPeople?: string[]; favourite?: boolean; game?: string },
   ) => request<{ ok: true; filesKept: number }>('POST', '/api/clips/bulk', { ids, ...change }),
+  trash: () => getJson<TrashItem[]>('/api/trash'),
+  restoreTrash: (id: number) => request<{ id: number }>('POST', `/api/trash/${id}/restore`, {}),
+  emptyTrash: (ids?: number[]) =>
+    request<{ files: number; bytes: number }>('POST', '/api/trash/empty', ids ? { ids } : {}),
   bulkRemove: (ids: number[]) =>
     request<{ removed: number; kept: { id: number; error: string }[] }>('POST', '/api/clips/bulk/remove', { ids }),
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),

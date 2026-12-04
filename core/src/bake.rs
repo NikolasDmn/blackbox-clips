@@ -226,7 +226,8 @@ pub(crate) async fn run(ctx: &JobCtx, clip_id: i64, mode: CutMode) -> Result<(),
 }
 
 /// Remove a clip from the library. Its file moves to the library's
-/// `trash/clips` folder and is never deleted here.
+/// `trash/clips` folder with its details kept for Restore, and is never
+/// deleted here.
 pub fn delete_clip(core: &Core, clip_id: i64) -> Result<Option<PathBuf>, String> {
     let rel: Option<String> = core
         .db(|c| {
@@ -280,7 +281,15 @@ pub fn delete_clip(core: &Core, clip_id: i64) -> Result<Option<PathBuf>, String>
     } else {
         None
     };
+    let size = moved
+        .as_deref()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len() as i64);
+    let trash_rel = moved.as_deref().and_then(|p| core.library.relative(p));
     core.db(|c| {
+        if let Some(rel) = &trash_rel {
+            crate::trash::record(c, clip_id, rel, size)?;
+        }
         c.execute("delete from clip_person where clip_id = ?1", [clip_id])?;
         c.execute("delete from clip_tag where clip_id = ?1", [clip_id])?;
         c.execute("delete from clip where id = ?1", [clip_id])
