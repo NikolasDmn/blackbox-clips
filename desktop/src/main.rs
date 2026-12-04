@@ -87,6 +87,25 @@ fn main() {
         None => blackbox_core::library::open_default(),
     }
     .expect("cannot create the library folder");
+    // Take the library before the core touches it. If another copy of the
+    // app has it, hand over to that one: the single-instance plugin shows its
+    // window and ends this process.
+    let lock = match library.lock() {
+        Ok(lock) => lock,
+        Err(e) => {
+            let _ = tauri::Builder::default()
+                .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+                    show_main(app)
+                }))
+                .run(tauri::generate_context!());
+            rfd::MessageDialog::new()
+                .set_title("Blackbox Clips")
+                .set_description(e.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+            std::process::exit(1);
+        }
+    };
     let picker: blackbox_core::app::FolderPicker =
         Arc::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_folder());
     let core =
@@ -122,12 +141,18 @@ fn main() {
 
     let background = std::env::args().any(|a| a == BACKGROUND);
     tauri::Builder::default()
+        // Must come first: a second launch shows this window and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main(app)
+        }))
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(BACKGROUND)
                 .build(),
         )
         .setup(move |app| {
+            // Held for the life of the app.
+            app.manage(lock);
             // Start at sign-in is a setting in the core; the shell carries it
             // out. Re-apply it on every start so the entry follows the app if
             // it was moved or reinstalled.

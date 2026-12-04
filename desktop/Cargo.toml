@@ -17,6 +17,7 @@ serde_json.workspace = true
 tauri = { version = "2", features = ["tray-icon"] }
 rfd = "0.18"
 tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
 
 [features]
 # Embed the built UI instead of loading the Vite dev server. `tauri build`

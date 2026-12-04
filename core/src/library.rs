@@ -48,6 +48,25 @@ impl Library {
         self.root.join("exports")
     }
 
+    /// Take the library for this process. Only one app may use a library at
+    /// a time: a second one would requeue the first one's running jobs and
+    /// clear its temporary files. The lock is released when the returned
+    /// value is dropped or the process exits, including on a crash.
+    pub fn lock(&self) -> Result<LibraryLock, LockError> {
+        let path = self.root.join("blackbox.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(LockError::Io)?;
+        match file.try_lock() {
+            Ok(()) => Ok(LibraryLock { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => Err(LockError::InUse),
+            Err(std::fs::TryLockError::Error(e)) => Err(LockError::Io(e)),
+        }
+    }
+
     /// Absolute path for a path stored relative to the library.
     pub fn resolve(&self, relative: &str) -> PathBuf {
         self.root.join(relative)
@@ -63,6 +82,20 @@ impl Library {
                 .join("/"),
         )
     }
+}
+
+/// Held while this process uses a library. See [`Library::lock`].
+#[derive(Debug)]
+pub struct LibraryLock {
+    _file: std::fs::File,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum LockError {
+    #[error("another Blackbox Clips is already using this library")]
+    InUse,
+    #[error("cannot lock the library: {0}")]
+    Io(std::io::Error),
 }
 
 /// Library location: `BLACKBOX_LIBRARY` if set, else the folder chosen in
@@ -194,6 +227,16 @@ mod tests {
         std::fs::write(&a, b"").unwrap();
         let b = free_path(dir.path(), "clip", "mp4");
         assert_eq!(b.file_name().unwrap(), "clip (2).mp4");
+    }
+
+    #[test]
+    fn only_one_lock_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = Library::open(dir.path()).unwrap();
+        let held = lib.lock().unwrap();
+        assert!(matches!(lib.lock(), Err(LockError::InUse)));
+        drop(held);
+        assert!(lib.lock().is_ok());
     }
 
     #[test]

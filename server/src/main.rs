@@ -35,6 +35,10 @@ async fn main() -> std::io::Result<()> {
         Some(dir) => blackbox_core::Library::open(dir)?,
         None => blackbox_core::library::open_default()?,
     };
+    let _lock = library.lock().unwrap_or_else(|e| {
+        eprintln!("{e}: {}", library.root.display());
+        std::process::exit(1)
+    });
     let core = blackbox_core::Core::open(library, blackbox_core::media::Tools::locate(), None)
         .map_err(std::io::Error::other)?;
     core.start(2);
