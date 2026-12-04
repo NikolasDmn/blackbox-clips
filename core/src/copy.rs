@@ -56,7 +56,12 @@ pub fn move_file(src: &Path, dest: &Path) -> io::Result<()> {
         Err(e) if crosses_devices(&e) => {
             let copied = (|| {
                 let n = std::fs::copy(src, dest)?;
-                File::open(dest)?.sync_all()?;
+                // Flushing needs a handle with write access on Windows; a
+                // read-only one fails with "Access is denied".
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(dest)?
+                    .sync_all()?;
                 if n != std::fs::metadata(src)?.len() || n != std::fs::metadata(dest)?.len() {
                     return Err(io::Error::other("the copy came out a different size"));
                 }
@@ -160,6 +165,19 @@ mod tests {
     /// A folder on another drive than the system temp folder, if this
     /// machine has one (Linux CI: /dev/shm is a separate tmpfs).
     fn other_drive(than: &Path) -> Option<tempfile::TempDir> {
+        // GitHub's Windows runners check out on D: and keep %TEMP% on C:.
+        #[cfg(windows)]
+        {
+            let drive = |p: &Path| {
+                p.components()
+                    .next()
+                    .map(|c| c.as_os_str().to_ascii_uppercase())
+            };
+            let temp = std::env::temp_dir();
+            if drive(&temp) != drive(than) {
+                return tempfile::tempdir_in(temp).ok();
+            }
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
@@ -174,10 +192,20 @@ mod tests {
         None
     }
 
+    /// A folder next to the crate, which on CI is on another drive than the
+    /// system temp folder (Windows) or than /dev/shm (Linux).
+    fn library_dir() -> tempfile::TempDir {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        tempfile::tempdir_in(base).unwrap()
+    }
+
     #[test]
     fn copies_across_drives() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = library_dir();
         let Some(other) = other_drive(dir.path()) else {
+            // CI must really cross drives, or this test proves nothing.
+            assert!(std::env::var_os("CI").is_none(), "no second drive on CI");
             eprintln!("no second drive here; skipped");
             return;
         };
@@ -198,6 +226,23 @@ mod tests {
         move_file(&dest, &moved).unwrap();
         assert!(!dest.exists());
         assert_eq!(std::fs::read(&moved).unwrap(), data);
+    }
+
+    /// A recorder or the NVIDIA overlay can keep a finished clip open for
+    /// reading; the import still has to work.
+    #[test]
+    fn copies_while_another_program_reads_the_file() {
+        let dir = library_dir();
+        let src = dir.path().join("held.mp4");
+        write(&src, b"held open by someone else");
+        let _held = File::open(&src).unwrap();
+        let tmp = other_drive(dir.path());
+        let tmp_path = tmp
+            .as_ref()
+            .map_or(dir.path().join("tmp"), |t| t.path().to_path_buf());
+        let dest = dir.path().join("lib/clip.mp4");
+        verified_copy(&src, &dest, &tmp_path, |_, _| true).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), b"held open by someone else");
     }
 
     #[test]
