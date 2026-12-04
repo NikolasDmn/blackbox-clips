@@ -1048,6 +1048,7 @@ mod tests {
                     path: format!("/x/{i}.mp4"),
                     game: "g".into(),
                     delete_original: false,
+                    uploaded: false,
                 },
             )
             .unwrap();
