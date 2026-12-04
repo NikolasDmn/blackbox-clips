@@ -16,6 +16,7 @@ pub mod organize;
 pub mod presets;
 pub mod recorded;
 pub mod relocate;
+pub mod repair;
 pub mod server;
 pub mod settings;
 pub mod token;

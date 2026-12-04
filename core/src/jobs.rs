@@ -798,7 +798,8 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
     let Some((file, duration_ms, tracks)) = row else {
         return Ok(()); // Clip was removed.
     };
-    let src = core.library.resolve(&file);
+    let mut src = crate::repair::media_source(core, clip_id, &file);
+    let mut repaired = src != core.library.resolve(&file);
     let info = media::probe(&core.tools, &src)
         .await
         .map_err(|e| e.to_string())?;
@@ -813,7 +814,11 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         .map(|d| (d as f64 / 1000.0 * 0.1).min(5.0))
         .unwrap_or(0.0);
     let thumb = dir.join("thumb.jpg");
-    media::run_ffmpeg(
+    // Some recordings start with video that can't be decoded (an NVIDIA
+    // Instant Replay save can begin mid-stream). Found lazily, only once a
+    // step has failed, and shared by the retries below.
+    let mut good_start: Option<Option<f64>> = None;
+    let first = media::run_ffmpeg(
         &core.tools,
         media::thumb_args(&src, at, &thumb),
         &thumb,
@@ -821,29 +826,116 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         |_| {},
         cancelled,
     )
-    .await
-    .map_err(map)?;
+    .await;
+    let first = match first {
+        Err(e)
+            if !matches!(e, MediaError::Cancelled)
+                && !repaired
+                && crate::repair::may_help(&info) =>
+        {
+            // The usual cause for AV1 from NVIDIA: an index whose frame
+            // sizes are wrong. Rebuild the video and try again with that.
+            core.log(&format!(
+                "clip {clip_id}: video doesn't decode ({e}), rebuilding it from its frames"
+            ));
+            let fixed = crate::repair::repaired_path(core, clip_id);
+            crate::repair::rebuild(&core.tools, &src, &info, &fixed, cancelled)
+                .await
+                .map_err(|e| format!("repairing the video: {e}"))?;
+            src = fixed;
+            repaired = true;
+            media::run_ffmpeg(
+                &core.tools,
+                media::thumb_args(&src, at, &thumb),
+                &thumb,
+                None,
+                |_| {},
+                cancelled,
+            )
+            .await
+        }
+        r => r,
+    };
+    match first {
+        Ok(()) => {}
+        Err(MediaError::Cancelled) => return Err(map(MediaError::Cancelled)),
+        Err(e) => {
+            let start = media::find_good_start(&core.tools, &src, 120).await;
+            good_start = Some(start);
+            let Some(start) = start else {
+                return Err(format!("thumbnail: {}", map(e)));
+            };
+            media::run_ffmpeg(
+                &core.tools,
+                media::thumb_args(&src, start.max(at), &thumb),
+                &thumb,
+                None,
+                |_| {},
+                cancelled,
+            )
+            .await
+            .map_err(|e| format!("thumbnail: {}", map(e)))?;
+        }
+    }
     core.emit(Event::Library);
     ctx.progress(0.05);
 
     let proxy = dir.join("proxy.mp4");
     let part = dir.join("proxy.part.mp4");
-    let mode = media::proxy_mode(&info);
+    // A repaired clip is re-encoded at a steady frame rate: its video may
+    // start after its audio, and a straight copy would keep that gap as an
+    // edit list, which webviews handle unevenly.
+    let mode = if repaired {
+        media::ProxyMode::Transcode
+    } else {
+        media::proxy_mode(&info)
+    };
     let weight = if mode == media::ProxyMode::Remux {
         0.3
     } else {
         0.8
     };
-    media::run_ffmpeg(
+    let mut args = media::proxy_args(&src, &part, mode);
+    if repaired {
+        let fps = info.fps.filter(|f| *f > 1.0 && *f <= 240.0).unwrap_or(30.0);
+        let out = args.pop().expect("output path");
+        args.extend(["-r".into(), format!("{fps:.3}").into(), out]);
+    }
+    let first = media::run_ffmpeg(
         &core.tools,
-        media::proxy_args(&src, &part, mode),
+        args,
         &part,
         dur,
         |f| ctx.progress(0.05 + f * weight),
         cancelled,
     )
-    .await
-    .map_err(map)?;
+    .await;
+    match first {
+        Ok(()) => {}
+        Err(MediaError::Cancelled) => return Err(map(MediaError::Cancelled)),
+        Err(e) => {
+            let start = match good_start {
+                Some(s) => s,
+                None => media::find_good_start(&core.tools, &src, 120).await,
+            };
+            let Some(start) = start else {
+                return Err(format!("playback video: {}", map(e)));
+            };
+            core.log(&format!(
+                "clip {clip_id}: video can't be decoded before {start:.2}s ({e}), filling it with black"
+            ));
+            media::run_ffmpeg(
+                &core.tools,
+                media::proxy_args_from(&src, &part, start),
+                &part,
+                dur,
+                |f| ctx.progress(0.05 + f * weight),
+                cancelled,
+            )
+            .await
+            .map_err(|e| format!("playback video: {}", map(e)))?;
+        }
+    }
     std::fs::rename(&part, &proxy).map_err(|e| e.to_string())?;
 
     let n = tracks.max(0) as usize;
@@ -861,7 +953,7 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
             cancelled,
         )
         .await
-        .map_err(map)?;
+        .map_err(|e| format!("audio track {}: {}", t + 1, map(e)))?;
         std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
     }
 
@@ -1001,7 +1093,7 @@ pub fn export_info(core: &Core, clip_id: i64) -> rusqlite::Result<Option<export:
         Ok(Some(export::ClipInfo {
             name,
             game,
-            src: core.library.resolve(&file),
+            src: crate::repair::media_source(core, clip_id, &file),
             duration_ms,
             height: height.map(|h| h as u32),
             fps,
