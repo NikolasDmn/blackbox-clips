@@ -152,7 +152,7 @@
             </a>
           </div>
           <div class="group">
-            <div class="heading">Games</div>
+            <div class="heading row">Games <a class="manage" href="#/organize">Manage</a></div>
             {#each store.games as g (g.id)}
               <button class="item game" class:active={f.game === g.id} onclick={() => store.setGame(g.id)}>
                 <span class="tile">{initials(g.name)}</span>

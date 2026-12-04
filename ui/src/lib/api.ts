@@ -377,8 +377,12 @@ export const api = {
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
   setIgnored: (paths: string[], ignored: boolean) =>
     request<{ changed: number }>('POST', '/api/inbox/ignore', { paths, ignored }),
-  importPaths: (paths: string[], deleteOriginals = false) =>
-    request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals }),
+  importPaths: (paths: string[], deleteOriginals = false, game?: string) =>
+    request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals, game }),
+  renameGame: (id: number, name: string) =>
+    request<{ clips: number; filesKept: number }>('PATCH', `/api/games/${id}`, { name }),
+  mergeGame: (id: number, into: number) =>
+    request<{ clips: number; filesKept: number }>('POST', `/api/games/${id}/merge`, { into }),
   pickFolder: (title: string) => request<{ path: string | null }>('POST', '/api/pick-folder', { title }),
   changeLocation: (path: string, mode: 'move' | 'switch') =>
     request<unknown>('POST', '/api/library/location', { path, mode }),

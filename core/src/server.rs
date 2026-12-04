@@ -72,6 +72,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/fixtures", get(list_fixtures))
         .route("/api/library", get(library_info))
         .route("/api/games", get(games))
+        .route("/api/games/{id}", patch(rename_game))
+        .route("/api/games/{id}/merge", post(merge_game))
         .route("/api/clips", get(clips))
         .route(
             "/api/clips/{id}",
@@ -907,6 +909,43 @@ async fn delete_tag(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Move the files of clips whose game changed. Returns how many kept their
+/// old place because a job was using them.
+fn sync_files(core: &Core, ids: &[i64]) -> usize {
+    ids.iter()
+        .filter(|&&id| {
+            matches!(
+                crate::files::sync_file_name(core, id),
+                Ok(crate::files::Synced::Kept(_)) | Err(_)
+            )
+        })
+        .count()
+}
+
+async fn rename_game(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<TagBody>,
+) -> ApiResult<serde_json::Value> {
+    let ids = change(&core, |c| organize::rename_game(c, id, &b.name))?;
+    let kept = sync_files(&core, &ids);
+    Ok(Json(
+        serde_json::json!({ "clips": ids.len(), "filesKept": kept }),
+    ))
+}
+
+async fn merge_game(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<MergeBody>,
+) -> ApiResult<serde_json::Value> {
+    let ids = change(&core, |c| organize::merge_game(c, id, b.into))?;
+    let kept = sync_files(&core, &ids);
+    Ok(Json(
+        serde_json::json!({ "clips": ids.len(), "filesKept": kept }),
+    ))
+}
+
 async fn merge_tag(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
@@ -1049,6 +1088,8 @@ struct ImportRequest {
     /// Move each original to the system trash once its copy is verified.
     #[serde(default)]
     delete_originals: bool,
+    /// Import into this game instead of the one the folder names.
+    game: Option<String>,
 }
 
 /// Queue imports for inbox files. Only paths currently listed as new are
@@ -1058,6 +1099,10 @@ async fn import(
     Json(req): Json<ImportRequest>,
 ) -> ApiResult<serde_json::Value> {
     let listed = inbox::entries(&core);
+    let game = match req.game.as_deref() {
+        Some(g) => Some(organize::clean_name(g).map_err(|e| bad(e.to_string()))?),
+        None => None,
+    };
     let mut queued = 0;
     for path in &req.paths {
         let Some(entry) = listed.iter().find(|e| &e.path == path) else {
@@ -1074,7 +1119,7 @@ async fn import(
             &core,
             &jobs::JobKind::Import {
                 path: entry.path.clone(),
-                game: entry.game.clone(),
+                game: game.clone().unwrap_or_else(|| entry.game.clone()),
                 delete_original: req.delete_originals,
                 uploaded: false,
             },

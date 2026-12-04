@@ -78,6 +78,9 @@
     }
   }
 
+  // Empty keeps the game each file's folder names.
+  let intoGame = $state('');
+
   const importSelected = () => {
     if (deleteOriginals && !confirming) {
       confirming = true;
@@ -85,7 +88,7 @@
     }
     confirming = false;
     return run(async () => {
-      const { queued } = await api.importPaths([...selected], deleteOriginals);
+      const { queued } = await api.importPaths([...selected], deleteOriginals, intoGame.trim() || undefined);
       selected = new Set();
       message = `${queued} clip${queued === 1 ? '' : 's'} queued for import.`;
     });
@@ -278,6 +281,19 @@
           : '; the originals stay where they are.'}
       </span>
       <div class="grow"></div>
+      <label class="small into">
+        Game
+        <input
+          type="text"
+          list="inbox-games"
+          bind:value={intoGame}
+          placeholder="From folder"
+          title="Leave empty to use the game each file's folder names"
+        />
+        <datalist id="inbox-games">
+          {#each store.games as g (g.id)}<option value={g.name}></option>{/each}
+        </datalist>
+      </label>
       <label class="small delete">
         <input type="checkbox" checked={deleteOriginals} onchange={(e) => (deleteChoice = e.currentTarget.checked)} />
         Delete originals after import
@@ -504,5 +520,18 @@
     display: flex;
     align-items: center;
     gap: 12px;
+  }
+  .into {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .into input {
+    width: 150px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 3px 8px;
+    font-size: 13px;
   }
 </style>

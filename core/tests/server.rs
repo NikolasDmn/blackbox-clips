@@ -1618,3 +1618,63 @@ async fn removed_clips_wait_in_the_trash_and_come_back_whole() {
         serde_json::json!([])
     );
 }
+
+#[tokio::test]
+async fn games_can_be_renamed_and_merged_with_their_files() {
+    let s = setup();
+    for (dir, name) in [("Apex", "a"), ("apex legends", "b")] {
+        let f = s
+            .core
+            .library
+            .clips_dir()
+            .join(dir)
+            .join(format!("{name}.mp4"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, name).unwrap();
+    }
+    s.core
+        .db(|c| {
+            c.execute_batch(
+                "insert into game (id, name) values (1, 'Apex'), (2, 'apex legends');
+                 insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                   values (1, 1, 'a', 'clips/Apex/a.mp4', 'h1', '2026-01-01'),
+                          (2, 2, 'b', 'clips/apex legends/b.mp4', 'h2', '2026-01-01');",
+            )
+        })
+        .unwrap();
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            "/api/games/2",
+            serde_json::json!({ "name": "APEX" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            "/api/games/2",
+            serde_json::json!({ "name": "Apex Legends" }),
+        ),
+    )
+    .await;
+    assert_eq!(json(res).await["clips"], 1);
+    assert!(s.core.library.resolve("clips/Apex Legends/b.mp4").is_file());
+
+    let res = send(
+        &s,
+        post("/api/games/1/merge", serde_json::json!({ "into": 2 })),
+    )
+    .await;
+    assert_eq!(json(res).await["clips"], 1);
+    let games = json(send(&s, get("/api/games")).await).await;
+    assert_eq!(
+        games,
+        serde_json::json!([{ "id": 2, "name": "Apex Legends", "count": 2 }])
+    );
+    assert!(s.core.library.resolve("clips/Apex Legends/a.mp4").is_file());
+    assert!(!s.core.library.clips_dir().join("Apex").exists());
+}

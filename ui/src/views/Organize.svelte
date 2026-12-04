@@ -1,8 +1,9 @@
 <script lang="ts">
-  // Rename, merge and delete people and tags. Removing a person or tag only
-  // unlinks it from clips; no clip or file is touched.
+  // Rename, merge and delete people and tags, and rename or merge games.
+  // Removing a person or tag only unlinks it from clips. Renaming or merging
+  // a game moves its clips' files to the folder with the new name.
 
-  import { api, type Person, type Tag } from '../lib/api';
+  import { api, type Game, type Person, type Tag } from '../lib/api';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
 
@@ -13,7 +14,7 @@
   async function run(f: () => Promise<unknown>, done = '') {
     try {
       await f();
-      message = done;
+      if (done) message = done;
     } catch (e) {
       message = e instanceof Error ? e.message : String(e);
     } finally {
@@ -61,6 +62,32 @@
     if (target) void run(() => api.mergeTag(t.id, into), `Merged ${t.name} into ${target.name}.`);
   }
 
+  const moved = (r: { clips: number; filesKept: number }) =>
+    r.filesKept ? ` ${r.filesKept} file${r.filesKept === 1 ? ' was' : 's were'} in use and kept the old folder.` : '';
+
+  function renameGame(g: Game, e: Event) {
+    const input = e.currentTarget as HTMLInputElement;
+    const name = input.value;
+    if (name.trim() && name !== g.name)
+      void run(async () => {
+        const r = await api.renameGame(g.id, name);
+        message = `Renamed ${g.name} to ${name.trim()}.${moved(r)}`;
+      }).then(() => (input.value = store.games.find((x) => x.id === g.id)?.name ?? input.value));
+    else input.value = g.name;
+  }
+
+  function mergeGame(g: Game, e: Event) {
+    const select = e.currentTarget as HTMLSelectElement;
+    const into = Number(select.value);
+    select.value = '';
+    const target = store.games.find((x) => x.id === into);
+    if (target)
+      void run(async () => {
+        const r = await api.mergeGame(g.id, into);
+        message = `Moved ${clips(r.clips)} from ${g.name} to ${target.name}.${moved(r)}`;
+      });
+  }
+
   const enterBlurs = (e: KeyboardEvent) => {
     if (e.key === 'Enter') (e.currentTarget as HTMLElement).blur();
   };
@@ -73,7 +100,7 @@
 
   <div class="body">
     <div class="top">
-      <h1>People and tags</h1>
+      <h1>People, tags and games</h1>
       {#if message}<span class="message mono">{message}</span>{/if}
     </div>
 
@@ -146,52 +173,93 @@
         </div>
       </section>
 
-      <section class="panel">
-        <span class="title">Tags</span>
-        <div class="scroll">
-          <table>
-            <thead>
-              <tr><th>Name</th><th class="num">Clips</th><th>Merge into</th><th></th></tr>
-            </thead>
-            <tbody>
-              {#each store.tags as t (t.id)}
-                <tr>
-                  <td>
-                    <input
-                      value={t.name}
-                      aria-label="Tag name"
-                      onblur={(e) => renameTag(t, e)}
-                      onkeydown={enterBlurs}
-                    />
-                  </td>
-                  <td class="num mono small">{t.count}</td>
-                  <td>
-                    <select aria-label="Merge {t.name} into" onchange={(e) => mergeTag(t, e)}>
-                      <option value="">–</option>
-                      {#each store.tags.filter((x) => x.id !== t.id) as x (x.id)}
-                        <option value={x.id}>{x.name}</option>
-                      {/each}
-                    </select>
-                  </td>
-                  <td class="end">
-                    {#if confirming === `t${t.id}`}
-                      <span class="small muted">Remove from {clips(t.count)}?</span>
-                      <button class="small danger" onclick={() => run(() => api.deleteTag(t.id), `Deleted ${t.name}.`)}>
-                        Delete
-                      </button>
-                      <button class="small" onclick={() => (confirming = null)}>Keep</button>
-                    {:else}
-                      <button class="small" onclick={() => (confirming = `t${t.id}`)}>Delete</button>
-                    {/if}
-                  </td>
-                </tr>
-              {:else}
-                <tr><td colspan="4" class="muted empty">Tags appear here once a clip has one.</td></tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      </section>
+      <div class="stack">
+        <section class="panel">
+          <span class="title">Tags</span>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr><th>Name</th><th class="num">Clips</th><th>Merge into</th><th></th></tr>
+              </thead>
+              <tbody>
+                {#each store.tags as t (t.id)}
+                  <tr>
+                    <td>
+                      <input
+                        value={t.name}
+                        aria-label="Tag name"
+                        onblur={(e) => renameTag(t, e)}
+                        onkeydown={enterBlurs}
+                      />
+                    </td>
+                    <td class="num mono small">{t.count}</td>
+                    <td>
+                      <select aria-label="Merge {t.name} into" onchange={(e) => mergeTag(t, e)}>
+                        <option value="">–</option>
+                        {#each store.tags.filter((x) => x.id !== t.id) as x (x.id)}
+                          <option value={x.id}>{x.name}</option>
+                        {/each}
+                      </select>
+                    </td>
+                    <td class="end">
+                      {#if confirming === `t${t.id}`}
+                        <span class="small muted">Remove from {clips(t.count)}?</span>
+                        <button
+                          class="small danger"
+                          onclick={() => run(() => api.deleteTag(t.id), `Deleted ${t.name}.`)}
+                        >
+                          Delete
+                        </button>
+                        <button class="small" onclick={() => (confirming = null)}>Keep</button>
+                      {:else}
+                        <button class="small" onclick={() => (confirming = `t${t.id}`)}>Delete</button>
+                      {/if}
+                    </td>
+                  </tr>
+                {:else}
+                  <tr><td colspan="4" class="muted empty">Tags appear here once a clip has one.</td></tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section class="panel">
+          <span class="title">Games</span>
+          <div class="scroll">
+            <table>
+              <thead>
+                <tr><th>Name</th><th class="num">Clips</th><th>Merge into</th></tr>
+              </thead>
+              <tbody>
+                {#each store.games as g (g.id)}
+                  <tr>
+                    <td>
+                      <input
+                        value={g.name}
+                        aria-label="Game name"
+                        onblur={(e) => renameGame(g, e)}
+                        onkeydown={enterBlurs}
+                      />
+                    </td>
+                    <td class="num mono small">{g.count}</td>
+                    <td>
+                      <select aria-label="Merge {g.name} into" onchange={(e) => mergeGame(g, e)}>
+                        <option value="">–</option>
+                        {#each store.games.filter((x) => x.id !== g.id) as x (x.id)}
+                          <option value={x.id}>{x.name}</option>
+                        {/each}
+                      </select>
+                    </td>
+                  </tr>
+                {:else}
+                  <tr><td colspan="3" class="muted empty">Games appear here once a clip is imported.</td></tr>
+                {/each}
+              </tbody>
+            </table>
+            <p class="muted small">Renaming or merging a game moves its clips' files to the matching library folder.</p>
+          </div>
+        </section>
+      </div>
     </div>
   </div>
 </div>
@@ -234,6 +302,12 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
+  }
+  .stack {
+    min-height: 0;
+    display: grid;
+    grid-template-rows: 1fr 1fr;
+    gap: 16px;
   }
   .add {
     display: flex;
