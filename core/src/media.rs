@@ -50,6 +50,53 @@ fn command(program: &Path) -> Command {
     cmd
 }
 
+/// On Windows a hard exit of the app does not drop running futures, so
+/// `kill_on_drop` never fires. Each ffmpeg goes into a job object that the
+/// system closes when the app's process ends, which ends ffmpeg with it.
+/// Only ffmpeg goes in: windows the app opens, such as Explorer, must stay.
+#[cfg(windows)]
+mod windows_job {
+    use std::sync::OnceLock;
+    use windows_sys::Win32::Foundation::HANDLE;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    };
+
+    struct Job(HANDLE);
+    // The handle is only passed to thread-safe Win32 calls.
+    unsafe impl Send for Job {}
+    unsafe impl Sync for Job {}
+
+    fn job() -> Option<&'static Job> {
+        static JOB: OnceLock<Option<Job>> = OnceLock::new();
+        JOB.get_or_init(|| unsafe {
+            let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if h.is_null() {
+                return None;
+            }
+            let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let ok = SetInformationJobObject(
+                h,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+            (ok != 0).then_some(Job(h))
+        })
+        .as_ref()
+    }
+
+    pub fn adopt(child: &tokio::process::Child) {
+        if let (Some(job), Some(h)) = (job(), child.raw_handle()) {
+            // Best effort: on failure the old behaviour stays.
+            unsafe { AssignProcessToJobObject(job.0, h as HANDLE) };
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MediaError {
     #[error("cannot run {0}: {1}")]
@@ -285,6 +332,8 @@ pub async fn run_ffmpeg(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| MediaError::Spawn("ffmpeg".into(), e))?;
+    #[cfg(windows)]
+    windows_job::adopt(&child);
     let stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");
     let err_task = tokio::spawn(async move {

@@ -275,7 +275,9 @@
               Start Blackbox Clips in the background when you sign in
             </label>
             <p class="muted small">
-              It waits in the system tray and keeps the inbox up to date. Click the tray icon to open it.
+              It waits in the system tray and keeps the inbox up to date. While this is on, closing the window keeps
+              Blackbox Clips running in the tray; use Quit in the tray menu to stop it. Takes effect from the next
+              start.
             </p>
           {:else}
             <p class="muted small">Starting at sign-in is available in the desktop app.</p>
