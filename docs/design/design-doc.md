@@ -88,23 +88,28 @@ These come from the planning Q&A and should be treated as fixed unless a spike p
 
 ## Data model and library layout
 
-SQLite is the source of truth for metadata. The library folder is self-contained, so moving it or mounting it in Docker later just works. Library files change only through an explicit delete or, in Save storage mode, a bake.
+SQLite is the source of truth for metadata. Since M6 the library folder holds only what the user cares about (clips, exports and the library trash), and the database, playback cache, scratch files and logs live in the app's data folder (`AppData\Local\Blackbox Clips` on Windows, `~/.local/share/Blackbox Clips` on Linux, or `BLACKBOX_DATA`). A small `.blackbox-library` marker in the library folder holds its id, and the data folder is keyed by that id, so moving the library folder keeps its metadata. Libraries made before M6 are migrated on first launch. Library files change only through an explicit delete or, in Save storage mode, a bake.
 
 **On-disk layout**
 
 ```
 <library>/
-  blackbox.db                  SQLite database (WAL mode)
-  clips/<game>/<id>_<slug>.<ext>  imported originals
+  .blackbox-library             id marker
+  clips/<game>/<name>.<ext>     imported originals
+  exports/<game>/<name>.mp4     rendered edits
+  trash/clips, trash/baked      removed clips and pre-bake versions
+<data>/libraries/<id>/
+  blackbox.db                   SQLite database (WAL mode)
+  blackbox.lock                 one app per library
   cache/<clip_id>/
     proxy.mp4                   H.264 + AAC, playable in any webview
     a0.m4a a1.m4a ...           one file per audio track
     thumb.jpg                   poster frame
     waveforms.json              peaks per track
-  exports/<game>/<name>.mp4     rendered edits
+  tmp/  logs/
 ```
 
-The `cache/` folder can be deleted at any time and is rebuilt on demand.
+The `cache/` folder can be deleted at any time and is rebuilt on demand. The library folder alone carries no metadata: copying it to another computer brings the clips but not people, tags, cuts or mixes.
 
 **Schema (v1)**
 

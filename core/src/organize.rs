@@ -6,7 +6,7 @@
 //! of Sam's aliases.
 
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
 pub enum OrgError {
@@ -350,6 +350,64 @@ pub fn set_clip_tags(c: &Connection, clip_id: i64, names: &[String]) -> OrgResul
     Ok(())
 }
 
+// ------------------------------------------------------------------ bulk
+
+/// One change applied to many clips at once.
+#[derive(Deserialize, Default, Debug)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Bulk {
+    pub add_people: Vec<String>,
+    pub add_tags: Vec<String>,
+    pub favourite: Option<bool>,
+    pub game: Option<String>,
+}
+
+pub fn bulk_update(c: &Connection, ids: &[i64], b: &Bulk) -> OrgResult<()> {
+    for &id in ids {
+        clip_exists(c, id)?;
+    }
+    let people = clean_names(&b.add_people)?;
+    let tags = clean_names(&b.add_tags)?;
+    let tx = c.unchecked_transaction()?;
+    for n in &people {
+        let pid = match find_person(&tx, n)? {
+            Some(p) => p.id,
+            None => create_person(&tx, n, &[])?.id,
+        };
+        for &id in ids {
+            tx.execute(
+                "insert or ignore into clip_person (clip_id, person_id) values (?1, ?2)",
+                [id, pid],
+            )?;
+        }
+    }
+    for n in &tags {
+        let tid = match find_tag(&tx, n)? {
+            Some(t) => t,
+            None => create_tag(&tx, n)?.id,
+        };
+        for &id in ids {
+            tx.execute(
+                "insert or ignore into clip_tag (clip_id, tag_id) values (?1, ?2)",
+                [id, tid],
+            )?;
+        }
+    }
+    tx.commit()?;
+    // `update_clip` runs its own transaction.
+    let patch = ClipPatch {
+        favourite: b.favourite,
+        game: b.game.clone(),
+        ..Default::default()
+    };
+    if patch.favourite.is_some() || patch.game.is_some() {
+        for &id in ids {
+            update_clip(c, id, &patch)?;
+        }
+    }
+    Ok(())
+}
+
 // ----------------------------------------------------------------- clips
 
 fn clip_exists(c: &Connection, id: i64) -> OrgResult<()> {
@@ -509,6 +567,45 @@ mod tests {
             .unwrap();
         }
         c
+    }
+
+    #[test]
+    fn bulk_adds_without_dropping_existing_names() {
+        let c = db();
+        set_clip_tags(&c, 1, &["ace".into()]).unwrap();
+        let b = Bulk {
+            add_tags: vec!["Best".into()],
+            add_people: vec!["Sam".into()],
+            favourite: Some(true),
+            game: Some("Valorant".into()),
+        };
+        bulk_update(&c, &[1, 2], &b).unwrap();
+        let tags = |id: i64| -> Vec<String> {
+            c.prepare(
+                "select t.name from clip_tag x join tag t on t.id = x.tag_id
+                 where x.clip_id = ?1 order by t.name",
+            )
+            .unwrap()
+            .query_map([id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        assert_eq!(tags(1), ["ace", "Best"]);
+        assert_eq!(tags(2), ["Best"]);
+        assert!(tags(3).is_empty());
+        let (fav, game): (i64, String) = c
+            .query_row(
+                "select c.favourite, g.name from clip c join game g on g.id = c.game_id where c.id = 2",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((fav, game.as_str()), (1, "Valorant"));
+        assert!(matches!(
+            bulk_update(&c, &[1, 99], &Bulk::default()),
+            Err(OrgError::NotFound)
+        ));
     }
 
     fn ids(c: &Connection, f: &ClipFilter) -> Vec<i64> {

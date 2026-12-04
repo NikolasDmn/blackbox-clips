@@ -2,7 +2,7 @@
   import { store } from './store.svelte';
   import JobsPanel from './JobsPanel.svelte';
 
-  let { back = false }: { back?: boolean } = $props();
+  let { back = false, tab = 'library' }: { back?: boolean; tab?: 'library' | 'showcase' | null } = $props();
   let jobsOpen = $state(false);
 </script>
 
@@ -18,13 +18,31 @@
     </span>
     <span class="name">Blackbox Clips</span>
   </a>
+  {#if !back}
+    <nav class="tabs" aria-label="Views">
+      <a href="#/" class:on={tab === 'library'} aria-current={tab === 'library' ? 'page' : undefined}>Library</a>
+      <a href="#/showcase" class:on={tab === 'showcase'} aria-current={tab === 'showcase' ? 'page' : undefined}>
+        Showcase
+      </a>
+    </nav>
+  {/if}
   <div class="grow"></div>
   <div class="jobs">
-    <button class="link" onclick={() => (jobsOpen = !jobsOpen)} aria-expanded={jobsOpen}>
-      <span class="dot" class:idle={store.activeJobs === 0}></span>
+    <button
+      class="link"
+      onclick={() => {
+        jobsOpen = !jobsOpen;
+        store.seeFailures();
+      }}
+      aria-expanded={jobsOpen}
+    >
+      <span class="dot" class:idle={store.activeJobs === 0} class:failed={store.newFailures > 0}></span>
       {store.activeJobs === 0
         ? 'No jobs running'
         : `${store.activeJobs} job${store.activeJobs === 1 ? '' : 's'} running`}
+      {#if store.newFailures > 0}
+        <span class="failures">· {store.newFailures} failed</span>
+      {/if}
     </button>
     {#if jobsOpen}
       <JobsPanel onclose={() => (jobsOpen = false)} />
@@ -68,6 +86,27 @@
   .grow {
     flex: 1;
   }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin-left: 12px;
+  }
+  .tabs a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 14px;
+    padding: 5px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+  }
+  .tabs a:hover {
+    color: var(--text);
+  }
+  .tabs a.on {
+    color: var(--text);
+    border-color: var(--line-strong);
+    background: var(--raised);
+  }
   .jobs {
     position: relative;
   }
@@ -93,5 +132,11 @@
   }
   .dot.idle {
     background: var(--line-strong);
+  }
+  .dot.failed {
+    background: var(--bad);
+  }
+  .failures {
+    color: var(--bad);
   }
 </style>

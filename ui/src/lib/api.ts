@@ -103,6 +103,8 @@ export interface LibraryInfo {
   canRestart: boolean;
   /** Where the library will be after a restart, once it was changed. */
   pendingLocation: string | null;
+  /** Show in folder and Copy file work here (desktop app only). */
+  canReveal: boolean;
 }
 
 export interface Game {
@@ -126,6 +128,8 @@ export interface ClipSummary {
   favourite: boolean;
   sizeBytes: number | null;
   cacheReady: boolean;
+  /** Why the playback files could not be built, until a retry works. */
+  prepError: string | null;
   people: string[];
   tags: string[];
 }
@@ -204,6 +208,10 @@ export interface ExportEstimate {
   warning: QualityWarning | null;
 }
 
+/** A file or folder to show or copy, named by what it is. */
+export type FileTarget =
+  { target: 'clip'; id: number } | { target: 'export'; id: number } | { target: 'exports' } | { target: 'library' };
+
 export interface ExportRow {
   id: number;
   filePath: string;
@@ -223,7 +231,7 @@ export interface Source {
   exists: boolean;
 }
 
-export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'error';
+export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'error';
 
 export interface InboxEntry {
   path: string;
@@ -239,6 +247,7 @@ export interface Job {
   id: number;
   kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'bake' | 'move_library' | 'unknown';
   label: string;
+  clipId: number | null;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
   error: string | null;
@@ -352,6 +361,8 @@ export const api = {
   removeSource: (id: number) => request<unknown>('DELETE', `/api/sources/${id}`),
   inbox: () => getJson<InboxEntry[]>('/api/inbox'),
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
+  setIgnored: (paths: string[], ignored: boolean) =>
+    request<{ changed: number }>('POST', '/api/inbox/ignore', { paths, ignored }),
   importPaths: (paths: string[], deleteOriginals = false) =>
     request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals }),
   pickFolder: (title: string) => request<{ path: string | null }>('POST', '/api/pick-folder', { title }),
@@ -363,9 +374,19 @@ export const api = {
   bakePreview: (id: number, mode: 'fast' | 'accurate') =>
     request<BakePreview>('POST', `/api/clips/${id}/bake/preview`, { mode }),
   bake: (id: number, mode: 'fast' | 'accurate') => request<unknown>('POST', `/api/clips/${id}/bake`, { mode }),
+  bulkUpdate: (
+    ids: number[],
+    change: { addTags?: string[]; addPeople?: string[]; favourite?: boolean; game?: string },
+  ) => request<{ ok: true; filesKept: number }>('POST', '/api/clips/bulk', { ids, ...change }),
+  bulkRemove: (ids: number[]) =>
+    request<{ removed: number; kept: { id: number; error: string }[] }>('POST', '/api/clips/bulk/remove', { ids }),
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
   jobs: () => getJson<Job[]>('/api/jobs'),
   cancelJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/cancel`, {}),
+  reveal: (t: FileTarget) => request<unknown>('POST', '/api/files/reveal', t),
+  copyFile: (t: FileTarget) => request<unknown>('POST', '/api/files/copy', t),
+  retryJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/retry`, {}),
+  retryPrep: (id: number) => request<unknown>('POST', `/api/clips/${id}/prepare`, {}),
   timing: (name: string, ms: number) => request<unknown>('POST', '/api/timing', { name, ms }),
 };
 

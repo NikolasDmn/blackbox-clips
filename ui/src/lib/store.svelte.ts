@@ -46,6 +46,14 @@ class Store {
   }
 
   readonly newCount = $derived(this.inbox.filter((e) => e.status === 'new').length);
+  /** Highest failed job id the user has seen in the jobs panel. */
+  private seenFailed = $state(0);
+  readonly newFailures = $derived(this.jobs.filter((j) => j.state === 'failed' && j.id > this.seenFailed).length);
+
+  seeFailures(): void {
+    this.seenFailed = Math.max(this.seenFailed, ...this.jobs.filter((j) => j.state === 'failed').map((j) => j.id));
+  }
+
   readonly activeJobs = $derived(this.jobs.filter((j) => j.state === 'queued' || j.state === 'running').length);
 
   private stop: (() => void) | null = null;
@@ -133,7 +141,10 @@ class Store {
 
   refreshJobs(): Promise<void> {
     return this.guard(async () => {
+      const first = this.jobs.length === 0;
       this.jobs = await api.jobs();
+      // Failures from before this launch are not news.
+      if (first) this.seeFailures();
     });
   }
 

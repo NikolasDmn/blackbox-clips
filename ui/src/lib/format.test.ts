@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bytes, channels, codec, date, duration } from './format';
+import { bytes, channels, codec, date, duration, explainError } from './format';
 
 describe('format', () => {
   it('durations', () => {
@@ -30,5 +30,20 @@ describe('format', () => {
     expect(channels(2)).toBe('Stereo');
     expect(channels(1)).toBe('Mono');
     expect(channels(4)).toBe('4 ch');
+  });
+});
+
+describe('explainError', () => {
+  it('turns common failures into plain sentences', () => {
+    expect(explainError('not a playable video: ffprobe failed: [mov @ 0x1] moov atom not found')).toMatch(
+      /isn't a complete video/,
+    );
+    expect(explainError('Permission denied (os error 13)')).toMatch(/isn't allowed/);
+    expect(explainError('ffmpeg failed: Error opening input files: No such file or directory')).toMatch(/gone/);
+    expect(explainError('cancelled')).toBe('Cancelled.');
+  });
+  it('keeps unknown messages readable', () => {
+    expect(explainError('the clip was removed')).toBe('The clip was removed.');
+    expect(explainError('')).toBe('');
   });
 });

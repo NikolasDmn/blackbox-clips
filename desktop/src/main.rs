@@ -55,6 +55,34 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// File manager and clipboard actions for the core.
+struct DesktopFiles {
+    /// On Linux the clipboard only holds data while its owner lives.
+    clipboard: std::sync::Mutex<Option<arboard::Clipboard>>,
+}
+
+impl blackbox_core::app::Desktop for DesktopFiles {
+    fn reveal(&self, path: &std::path::Path) -> Result<(), String> {
+        tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+    }
+
+    fn open_folder(&self, path: &std::path::Path) -> Result<(), String> {
+        tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+    }
+
+    fn copy_file(&self, path: &std::path::Path) -> Result<(), String> {
+        let mut slot = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        slot.as_mut()
+            .expect("clipboard set above")
+            .set()
+            .file_list(&[path])
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -87,6 +115,25 @@ fn main() {
         None => blackbox_core::library::open_default(),
     }
     .expect("cannot create the library folder");
+    // Take the library before the core touches it. If another copy of the
+    // app has it, hand over to that one: the single-instance plugin shows its
+    // window and ends this process.
+    let lock = match library.lock() {
+        Ok(lock) => lock,
+        Err(e) => {
+            let _ = tauri::Builder::default()
+                .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+                    show_main(app)
+                }))
+                .run(tauri::generate_context!());
+            rfd::MessageDialog::new()
+                .set_title("Blackbox Clips")
+                .set_description(e.to_string())
+                .set_level(rfd::MessageLevel::Error)
+                .show();
+            std::process::exit(1);
+        }
+    };
     let picker: blackbox_core::app::FolderPicker =
         Arc::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_folder());
     let core =
@@ -122,12 +169,28 @@ fn main() {
 
     let background = std::env::args().any(|a| a == BACKGROUND);
     tauri::Builder::default()
+        // Must come first: a second launch shows this window and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main(app)
+        }))
+        // Reopen at the size and place the window was closed at. Visibility
+        // is left alone so a sign-in start stays in the tray.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::VISIBLE,
+                )
+                .build(),
+        )
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(BACKGROUND)
                 .build(),
         )
         .setup(move |app| {
+            // Held for the life of the app.
+            app.manage(lock);
             // Start at sign-in is a setting in the core; the shell carries it
             // out. Re-apply it on every start so the entry follows the app if
             // it was moved or reinstalled.
@@ -146,6 +209,9 @@ fn main() {
             }
             let restart_handle = app.handle().clone();
             let _ = core.restart.set(Arc::new(move || restart_handle.restart()));
+            let _ = core.desktop.set(Arc::new(DesktopFiles {
+                clipboard: std::sync::Mutex::new(None),
+            }));
             let _ = core.autostart.set(Arc::new(move |on| {
                 let l = handle.autolaunch();
                 if on { l.enable() } else { l.disable() }.map_err(|e| e.to_string())
@@ -157,10 +223,25 @@ fn main() {
                     eprintln!("core server stopped: {e}");
                 }
             });
+            // First start: fit the screen. 1440x900 is larger than a 1080p
+            // screen at 150 percent scaling.
+            let (w, h) = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| {
+                    let area = m.work_area().size.to_logical::<f64>(m.scale_factor());
+                    (
+                        (area.width * 0.9).clamp(800.0, 1440.0),
+                        (area.height * 0.9).clamp(520.0, 900.0),
+                    )
+                })
+                .unwrap_or((1440.0, 900.0));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Blackbox Clips")
-                .inner_size(1440.0, 900.0)
-                .min_inner_size(960.0, 600.0)
+                .inner_size(w, h)
+                .min_inner_size(800.0, 520.0)
+                .center()
                 .initialization_script(&init)
                 .visible(!background)
                 // Let dropped files reach the page as normal HTML drops, so

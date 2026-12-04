@@ -49,3 +49,27 @@ export function channels(n: number | null | undefined): string {
   if (n === 8) return '7.1';
   return n ? `${n} ch` : '';
 }
+
+/**
+ * A plain sentence for an error from the core or ffmpeg. The raw text stays
+ * available as a tooltip for anyone who wants the details.
+ */
+export function explainError(raw: string | null | undefined): string {
+  if (!raw) return '';
+  const e = raw.toLowerCase();
+  if (e === 'cancelled') return 'Cancelled.';
+  if (e.includes('moov atom not found') || e.includes('invalid data found') || e.includes('not a playable video'))
+    return "This file isn't a complete video. It may still be recording, or it is damaged.";
+  if (e.includes('being used by another process') || e.includes('os error 32') || e.includes('os error 33'))
+    return 'Another program has this file open. Trying again shortly.';
+  if (e.includes('permission denied') || e.includes('os error 13') || e.includes('access is denied'))
+    return "Blackbox Clips isn't allowed to read this file.";
+  if (e.includes('no space left') || e.includes('os error 28') || e.includes('os error 112'))
+    return 'The disk is full.';
+  if (e.includes('no such file') || e.includes('os error 2') || e.includes('cannot find the file'))
+    return 'The file is gone. It was moved or deleted.';
+  if (e.includes('does not match the original') || e.includes('changed size while copying'))
+    return 'The file changed while it was being copied. Try again once the recorder is done with it.';
+  if (e.includes('ffmpeg') || e.includes('ffprobe')) return "ffmpeg couldn't process this file.";
+  return raw.charAt(0).toUpperCase() + raw.slice(1) + (/[.!?]$/.test(raw) ? '' : '.');
+}

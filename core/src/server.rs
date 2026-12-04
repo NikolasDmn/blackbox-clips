@@ -80,6 +80,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/bake/preview", post(bake_preview))
         .route("/api/clips/{id}/bake", post(start_bake))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/clips/bulk", post(bulk_update))
+        .route("/api/clips/bulk/remove", post(bulk_remove))
         .route("/api/clips/{id}/people", put(set_clip_people))
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
@@ -102,6 +104,7 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/sources/{id}", delete(remove_source))
         .route("/api/inbox", get(inbox_list))
         .route("/api/inbox/rescan", post(rescan))
+        .route("/api/inbox/ignore", post(ignore_files))
         .route("/api/import", post(import))
         .route(
             "/api/import/file",
@@ -112,8 +115,12 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/pick-folder", post(pick_folder))
         .route("/api/jobs", get(job_list))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/jobs/{id}/retry", post(retry_job))
+        .route("/api/clips/{id}/prepare", post(retry_prep))
         .route("/api/events", get(events))
         .route("/api/timing", post(timing))
+        .route("/api/files/reveal", post(reveal))
+        .route("/api/files/copy", post(copy_file))
         .with_state(core.clone())
         .merge(media)
         .layer(middleware::from_fn_with_state(
@@ -260,6 +267,8 @@ struct LibraryInfo {
     can_restart: bool,
     /// Where the library will be after a restart, once it was changed.
     pending_location: Option<String>,
+    /// Show in folder and copy file work here.
+    can_reveal: bool,
 }
 
 async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
@@ -284,6 +293,7 @@ async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
             .unwrap()
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
+        can_reveal: core.desktop.get().is_some(),
     }))
 }
 
@@ -328,15 +338,20 @@ pub struct ClipSummary {
     favourite: bool,
     size_bytes: Option<i64>,
     cache_ready: bool,
+    /// Why the playback files could not be built, until a retry works.
+    prep_error: Option<String>,
     people: Vec<String>,
     tags: Vec<String>,
 }
+
+/// How many columns `clip_columns` selects; extra columns follow it.
+const CLIP_COLUMNS: usize = 17;
 
 fn clip_columns() -> String {
     format!(
         "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
         c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready,
-        {}, {}",
+        {}, {}, c.prep_error",
         organize::CLIP_PEOPLE_SQL,
         organize::CLIP_TAGS_SQL
     )
@@ -360,6 +375,7 @@ fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
         cache_ready: r.get::<_, i64>(13)? != 0,
         people: organize::parse_names(r.get(14)?),
         tags: organize::parse_names(r.get(15)?),
+        prep_error: r.get(16)?,
     })
 }
 
@@ -447,7 +463,7 @@ async fn clip(
             clip_columns()
         );
         let Some((summary, notes, container, file_path)) = c
-            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(16)?, r.get::<_, Option<String>>(17)?, r.get::<_, String>(18)?)))
+            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(CLIP_COLUMNS)?, r.get::<_, Option<String>>(CLIP_COLUMNS + 1)?, r.get::<_, String>(CLIP_COLUMNS + 2)?)))
             .optional()?
         else {
             return Ok(None);
@@ -504,6 +520,7 @@ async fn update_clip(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<ClipPatchBody>,
 ) -> ApiResult<serde_json::Value> {
+    let moves_file = b.name.is_some() || b.game.is_some();
     let patch = ClipPatch {
         name: b.name,
         notes: b.notes,
@@ -511,12 +528,68 @@ async fn update_clip(
         game: b.game,
     };
     change(&core, |c| organize::update_clip(c, id, &patch))?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    // The file on disk follows the clip's name and game.
+    let note = match moves_file {
+        true => match crate::files::sync_file_name(&core, id)? {
+            crate::files::Synced::Kept(why) => Some(why),
+            _ => None,
+        },
+        false => None,
+    };
+    Ok(Json(serde_json::json!({ "ok": true, "fileNote": note })))
 }
 
 #[derive(Deserialize)]
 struct Names {
     names: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct BulkBody {
+    ids: Vec<i64>,
+    #[serde(flatten)]
+    change: organize::Bulk,
+}
+
+async fn bulk_update(
+    State(core): State<AppState>,
+    Json(b): Json<BulkBody>,
+) -> ApiResult<serde_json::Value> {
+    change(&core, |c| organize::bulk_update(c, &b.ids, &b.change))?;
+    // Files follow a new game.
+    let mut kept = 0;
+    if b.change.game.is_some() {
+        for &id in &b.ids {
+            if let crate::files::Synced::Kept(_) = crate::files::sync_file_name(&core, id)? {
+                kept += 1;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "filesKept": kept })))
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<i64>,
+}
+
+/// Remove several clips. Each one is handled like a single remove; clips
+/// with running jobs stay and are reported.
+async fn bulk_remove(
+    State(core): State<AppState>,
+    Json(b): Json<Ids>,
+) -> ApiResult<serde_json::Value> {
+    let mut removed = 0;
+    let mut kept = Vec::new();
+    for id in b.ids {
+        match bake::delete_clip(&core, id) {
+            Ok(_) => removed += 1,
+            Err(e) => kept.push(serde_json::json!({ "id": id, "error": e })),
+        }
+    }
+    Ok(Json(
+        serde_json::json!({ "removed": removed, "kept": kept }),
+    ))
 }
 
 async fn set_clip_people(
@@ -899,6 +972,21 @@ async fn rescan(State(core): State<AppState>) -> Json<serde_json::Value> {
 }
 
 #[derive(Deserialize)]
+struct IgnoreRequest {
+    paths: Vec<String>,
+    /// False shows the files again.
+    ignored: bool,
+}
+
+async fn ignore_files(
+    State(core): State<AppState>,
+    Json(req): Json<IgnoreRequest>,
+) -> ApiResult<serde_json::Value> {
+    let n = inbox::set_ignored(&core, &req.paths, req.ignored)?;
+    Ok(Json(serde_json::json!({ "changed": n })))
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ImportRequest {
     paths: Vec<String>,
@@ -922,6 +1010,7 @@ async fn import(
         if entry.status != inbox::Status::New && entry.status != inbox::Status::Error {
             continue;
         }
+        jobs::record_import(&core, &entry.path, &Ok(None), false);
         jobs::enqueue(
             &core,
             &jobs::JobKind::Import {
@@ -1069,6 +1158,26 @@ async fn cancel_job(
     Ok(Json(serde_json::json!({ "ok": jobs::cancel(&core, id) })))
 }
 
+async fn retry_job(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    match jobs::retry(&core, id)? {
+        Some(job) => Ok(Json(serde_json::json!({ "job": job }))),
+        None => Err(bad("only a failed or cancelled job can be retried")),
+    }
+}
+
+async fn retry_prep(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    if !jobs::retry_prep(&core, id)? {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such clip".into()));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 async fn events(
     State(core): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
@@ -1087,6 +1196,89 @@ async fn events(
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 
+/// A file or folder the UI wants shown or copied, by what it is rather than
+/// by path.
+#[derive(Deserialize)]
+#[serde(tag = "target", rename_all = "camelCase")]
+enum FileTarget {
+    Clip { id: i64 },
+    Export { id: i64 },
+    Exports,
+    Library,
+}
+
+fn target_path(core: &Core, t: &FileTarget) -> Result<(PathBuf, bool), ApiError> {
+    let missing = || ApiError(StatusCode::NOT_FOUND, "the file is gone".into());
+    let (path, is_file) = match t {
+        FileTarget::Clip { id } => {
+            let rel: Option<String> = core.db(|c| {
+                c.query_row("select file_path from clip where id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+            })?;
+            (core.library.resolve(&rel.ok_or_else(missing)?), true)
+        }
+        FileTarget::Export { id } => {
+            let p: Option<String> = core.db(|c| {
+                c.query_row("select file_path from export where id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+            })?;
+            (PathBuf::from(p.ok_or_else(missing)?), true)
+        }
+        FileTarget::Exports => (core.library.exports_dir(), false),
+        FileTarget::Library => (core.library.root.clone(), false),
+    };
+    if (is_file && !path.is_file()) || (!is_file && !path.is_dir()) {
+        return Err(missing());
+    }
+    Ok((path, is_file))
+}
+
+fn desktop(core: &Core) -> Result<Arc<dyn crate::app::Desktop>, ApiError> {
+    core.desktop.get().cloned().ok_or(ApiError(
+        StatusCode::NOT_IMPLEMENTED,
+        "only the desktop app can do this".into(),
+    ))
+}
+
+async fn reveal(
+    State(core): State<AppState>,
+    Json(t): Json<FileTarget>,
+) -> ApiResult<serde_json::Value> {
+    let d = desktop(&core)?;
+    let (path, is_file) = target_path(&core, &t)?;
+    let res = tokio::task::spawn_blocking(move || {
+        if is_file {
+            d.reveal(&path)
+        } else {
+            d.open_folder(&path)
+        }
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    res.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn copy_file(
+    State(core): State<AppState>,
+    Json(t): Json<FileTarget>,
+) -> ApiResult<serde_json::Value> {
+    let d = desktop(&core)?;
+    let (path, is_file) = target_path(&core, &t)?;
+    if !is_file {
+        return Err(bad("only a file can be copied"));
+    }
+    tokio::task::spawn_blocking(move || d.copy_file(&path))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
 #[derive(Deserialize)]
 struct Timing {
     name: String,
@@ -1103,7 +1295,7 @@ async fn timing(State(core): State<AppState>, Json(t): Json<Timing>) -> Json<ser
         .collect();
     let line = format!("{} {} {:.0}ms\n", crate::app::now(), name, t.ms);
     eprint!("timing: {line}");
-    let path = core.library.root.join("logs").join("timing.log");
+    let path = core.library.logs_dir().join("timing.log");
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

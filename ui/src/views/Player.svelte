@@ -6,7 +6,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
   import Confirm from '../lib/Confirm.svelte';
-  import { bytes } from '../lib/format';
+  import { bytes, explainError } from '../lib/format';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import ExportDialog from '../lib/ExportDialog.svelte';
   import { trackColor } from '../lib/colors';
@@ -15,6 +15,8 @@
   import { createBackend } from '../lib/player/backends';
   import { MultiTrackPlayer } from '../lib/player/MultiTrackPlayer';
   import * as seg from '../lib/segments';
+  import PanelToggle from '../lib/PanelToggle.svelte';
+  import { prefs } from '../lib/prefs.svelte';
   import { store } from '../lib/store.svelte';
 
   let { id }: { id: number } = $props();
@@ -24,6 +26,8 @@
   let video = $state<HTMLVideoElement>();
   let player: MultiTrackPlayer | null = null;
   let ready = $state(false);
+  /** The clip opened before its playback files were ready. */
+  let waitingForCache = $state(false);
   let playing = $state(false);
   let nowMs = $state(0);
   let durationMs = $state(0);
@@ -49,6 +53,15 @@
       (r) => (exports = r),
       () => {},
     );
+
+  async function fileAction(f: () => Promise<unknown>, done = '') {
+    try {
+      await f();
+      notice = done;
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+  }
 
   async function openExport() {
     // Exports read the saved cuts; make sure the latest ones are stored.
@@ -115,6 +128,11 @@
   const openedAt = store.openRequestedAt ?? performance.now();
   let reportedPlay = false;
 
+  const prepJob = $derived(
+    store.jobs.find(
+      (j) => j.kind === 'build_cache' && j.clipId === id && (j.state === 'running' || j.state === 'queued'),
+    ),
+  );
   const anySolo = $derived(solo.some(Boolean));
   const mixDirty = $derived(
     clip !== null && clip.tracks.some((t, i) => Math.abs(t.gain - (gains[i] ?? 1)) > 0.001 || t.muted !== muted[i]),
@@ -142,7 +160,8 @@
       solo = detail.tracks.map(() => false);
       levels = detail.tracks.map(() => 0);
       if (!detail.cacheReady) {
-        error = 'This clip is still being prepared. It opens once its playback files are ready.';
+        // The details effect below loads the media once the cache is ready.
+        waitingForCache = true;
         return;
       }
       await loadMedia(detail);
@@ -172,11 +191,12 @@
     p.play().catch(() => {});
   }
 
+  // Waveforms are built after the clip can play. They are fetched again on
+  // each library change until they exist.
   async function loadWaves() {
-    for (let i = 0; i < 20 && !waves; i++) {
-      waves = await api.waveforms(id).catch(() => null);
-      if (!waves) await new Promise((r) => setTimeout(r, 1500));
-    }
+    if (waves) return;
+    const w = await api.waveforms(id).catch(() => null);
+    waves ??= w;
   }
 
   // Keep the details pane current after edits, without touching live state.
@@ -188,6 +208,12 @@
       (d) => {
         // Tracks only change here, and a slow reply could undo a saved mix.
         if (clip) clip = { ...d, tracks: clip.tracks };
+        if (waitingForCache && d.cacheReady) {
+          waitingForCache = false;
+          void loadMedia(d).then(loadWaves);
+        } else if (ready) {
+          void loadWaves();
+        }
       },
       () => {},
     );
@@ -437,6 +463,16 @@
         ></video>
         {#if error}
           <div class="overlay muted">{error}</div>
+        {:else if waitingForCache && clip?.prepError}
+          <div class="overlay" title={clip.prepError}>
+            <p>Couldn't prepare this clip for playback. {explainError(clip.prepError)}</p>
+            <button class="primary" onclick={() => clip && api.retryPrep(clip.id)}>Try again</button>
+          </div>
+        {:else if waitingForCache}
+          <div class="overlay muted">
+            Preparing this clip for playback{prepJob ? ` · ${Math.round(prepJob.progress * 100)}%` : ''}. It starts as
+            soon as it is ready.
+          </div>
         {:else if !ready}
           <div class="overlay muted mono">loading…</div>
         {/if}
@@ -472,6 +508,12 @@
           <button onclick={openBake} disabled={!clip}>Bake…</button>
         {/if}
         <button class="primary" onclick={openExport} disabled={!clip}>Export…</button>
+        <PanelToggle
+          side="right"
+          open={prefs.playerDetails}
+          label="details"
+          onclick={() => prefs.set({ playerDetails: !prefs.playerDetails })}
+        />
       </div>
 
       <section class="panel tracks">
@@ -556,28 +598,56 @@
       </section>
     </main>
 
-    <aside class="panel drawer">
-      <span class="title">Details</span>
-      <div class="scroll">
-        {#if clip}
-          <ClipEditor {clip} />
-          <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
-          {#if exports.length}
-            <div class="exports">
-              <div class="heading">Exports</div>
-              {#each exports as x (x.id)}
-                <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
-                  {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+    {#if prefs.playerDetails}
+      <aside class="panel drawer">
+        <span class="title">Details</span>
+        <div class="scroll">
+          {#if clip}
+            <ClipEditor {clip} />
+            <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
+            {#if exports.length}
+              <div class="exports">
+                <div class="heading">Exports</div>
+                {#each exports as x (x.id)}
+                  <div class="xrow">
+                    <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
+                      {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+                    </div>
+                    {#if x.exists && store.library?.canReveal}
+                      <button
+                        class="small"
+                        onclick={() => fileAction(() => api.reveal({ target: 'export', id: x.id }))}
+                      >
+                        Show
+                      </button>
+                      <button
+                        class="small"
+                        title="Copy the file, then paste it into a chat or a folder"
+                        onclick={() =>
+                          fileAction(
+                            () => api.copyFile({ target: 'export', id: x.id }),
+                            'Copied. Paste it into a chat or a folder.',
+                          )}
+                      >
+                        Copy
+                      </button>
+                    {/if}
+                  </div>
+                {/each}
+                <div class="mono muted tiny" title={exports[0].filePath}>
+                  in {exports[0].filePath.replace(/[\\/][^\\/]*$/, '')}
                 </div>
-              {/each}
-              <div class="mono muted tiny" title={exports[0].filePath}>
-                in {exports[0].filePath.replace(/[\\/][^\\/]*$/, '')}
+                {#if store.library?.canReveal}
+                  <button class="small" onclick={() => fileAction(() => api.reveal({ target: 'exports' }))}>
+                    Open exports folder
+                  </button>
+                {/if}
               </div>
-            </div>
+            {/if}
           {/if}
-        {/if}
-      </div>
-    </aside>
+        </div>
+      </aside>
+    {/if}
   </div>
 </div>
 
@@ -688,7 +758,7 @@
     color: var(--warn);
   }
   .app {
-    height: 100vh;
+    height: 100%;
     display: flex;
     flex-direction: column;
   }
@@ -727,8 +797,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-direction: column;
+    gap: 12px;
     padding: 24px;
     text-align: center;
+  }
+  .overlay p {
+    margin: 0;
   }
   .transport {
     display: flex;
@@ -908,6 +983,15 @@
     bottom: -2px;
     width: 1px;
     background: var(--text);
+  }
+  .xrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .xrow .xpath {
+    flex: 1;
+    min-width: 0;
   }
   .exports {
     margin-top: 16px;

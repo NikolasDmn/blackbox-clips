@@ -1,9 +1,12 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
-  import { bytes, channels, codec, date, duration } from '../lib/format';
+  import { bytes, channels, codec, date, duration, explainError } from '../lib/format';
+  import BulkBar from '../lib/BulkBar.svelte';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
+  import PanelToggle from '../lib/PanelToggle.svelte';
+  import { prefs } from '../lib/prefs.svelte';
   import { store } from '../lib/store.svelte';
 
   let detail = $state<ClipDetail | null>(null);
@@ -75,6 +78,37 @@
     );
   });
 
+  // Several clips can be picked with Ctrl or Shift for bulk actions. A plain
+  // click picks one and shows it in Details.
+  let picked = $state(new Set<number>());
+  let anchor: number | null = null;
+  function pick(e: MouseEvent, id: number) {
+    if (e.shiftKey && anchor !== null) {
+      const ids = store.clips.map((c) => c.id);
+      const [a, b] = [ids.indexOf(anchor), ids.indexOf(id)].sort((x, y) => x - y);
+      if (a >= 0) {
+        picked = new Set([...picked, ...ids.slice(a, b + 1)]);
+        store.selected = id;
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey) {
+      const next = new Set(picked.size ? picked : store.selected !== null ? [store.selected] : []);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      picked = next;
+    } else {
+      picked = new Set([id]);
+    }
+    anchor = id;
+    store.selected = id;
+  }
+  // Drop picks that left the list, such as removed clips.
+  $effect(() => {
+    const live = new Set(store.clips.map((c) => c.id));
+    if ([...picked].some((id) => !live.has(id))) picked = new Set([...picked].filter((id) => live.has(id)));
+  });
+
   // Thumbnails appear after import; bust the browser cache when they do.
   const thumb = (id: number, ready: boolean) => `${cacheUrl(id, 'thumb.jpg')}&r=${ready ? 1 : 0}`;
 
@@ -98,62 +132,70 @@
   <Header />
 
   <div class="body">
-    <nav class="panel sidebar">
-      <span class="title">Library</span>
-      <div class="scroll col">
-        <div class="group">
-          <button class="item" class:active={allClips} onclick={() => store.setGame(null)}>
-            <span>All clips</span><span class="mono count">{total}</span>
-          </button>
-          <button
-            class="item"
-            class:active={f.favourite}
-            onclick={() => store.setFilter({ favourite: !f.favourite, game: null })}
-          >
-            <span>Favourites</span>
-          </button>
-          <a class="item" href="#/inbox">
-            <span>Inbox</span><span class="mono count">{store.newCount}</span>
-          </a>
-        </div>
-        <div class="group">
-          <div class="heading">Games</div>
-          {#each store.games as g (g.id)}
-            <button class="item game" class:active={f.game === g.id} onclick={() => store.setGame(g.id)}>
-              <span class="tile">{initials(g.name)}</span>
-              <span class="gname">{g.name}</span>
-              <span class="mono count">{g.count}</span>
+    {#if prefs.sidebar}
+      <nav class="panel sidebar">
+        <span class="title">Library</span>
+        <div class="scroll col">
+          <div class="group">
+            <button class="item" class:active={allClips} onclick={() => store.setGame(null)}>
+              <span>All clips</span><span class="mono count">{total}</span>
             </button>
-          {:else}
-            <p class="hint">Games appear here after the first import.</p>
-          {/each}
-        </div>
-        <div class="group">
-          <div class="heading row">People <a class="manage" href="#/organize">Manage</a></div>
-          {#each store.people as p (p.id)}
-            <button class="item" class:active={f.people.includes(p.id)} onclick={() => store.toggle('people', p.id)}>
-              <span class="gname">{p.name}</span><span class="mono count">{p.count}</span>
+            <button
+              class="item"
+              class:active={f.favourite}
+              onclick={() => store.setFilter({ favourite: !f.favourite, game: null })}
+            >
+              <span>Favourites</span>
             </button>
-          {:else}
-            <p class="hint">Add people to a clip in its details.</p>
-          {/each}
+            <a class="item" href="#/inbox">
+              <span>Inbox</span><span class="mono count">{store.newCount}</span>
+            </a>
+          </div>
+          <div class="group">
+            <div class="heading">Games</div>
+            {#each store.games as g (g.id)}
+              <button class="item game" class:active={f.game === g.id} onclick={() => store.setGame(g.id)}>
+                <span class="tile">{initials(g.name)}</span>
+                <span class="gname">{g.name}</span>
+                <span class="mono count">{g.count}</span>
+              </button>
+            {:else}
+              <p class="hint">Games appear here after the first import.</p>
+            {/each}
+          </div>
+          <div class="group">
+            <div class="heading row">People <a class="manage" href="#/organize">Manage</a></div>
+            {#each store.people as p (p.id)}
+              <button class="item" class:active={f.people.includes(p.id)} onclick={() => store.toggle('people', p.id)}>
+                <span class="gname">{p.name}</span><span class="mono count">{p.count}</span>
+              </button>
+            {:else}
+              <p class="hint">Add people to a clip in its details.</p>
+            {/each}
+          </div>
+          <div class="group">
+            <div class="heading row">Tags <a class="manage" href="#/organize">Manage</a></div>
+            {#each store.tags as t (t.id)}
+              <button class="item" class:active={f.tags.includes(t.id)} onclick={() => store.toggle('tags', t.id)}>
+                <span class="gname">{t.name}</span><span class="mono count">{t.count}</span>
+              </button>
+            {:else}
+              <p class="hint">No tags yet.</p>
+            {/each}
+          </div>
         </div>
-        <div class="group">
-          <div class="heading row">Tags <a class="manage" href="#/organize">Manage</a></div>
-          {#each store.tags as t (t.id)}
-            <button class="item" class:active={f.tags.includes(t.id)} onclick={() => store.toggle('tags', t.id)}>
-              <span class="gname">{t.name}</span><span class="mono count">{t.count}</span>
-            </button>
-          {:else}
-            <p class="hint">No tags yet.</p>
-          {/each}
-        </div>
-      </div>
-    </nav>
+      </nav>
+    {/if}
 
     <main>
       <div class="toolbar">
-        <h1>{title}</h1>
+        <PanelToggle
+          side="left"
+          open={prefs.sidebar}
+          label="sidebar"
+          onclick={() => prefs.set({ sidebar: !prefs.sidebar })}
+        />
+        <h1 {title}>{title}</h1>
         <div class="search">
           <input
             type="search"
@@ -174,6 +216,12 @@
             {/each}
           </select>
         </label>
+        <PanelToggle
+          side="right"
+          open={prefs.details}
+          label="details"
+          onclick={() => prefs.set({ details: !prefs.details })}
+        />
       </div>
 
       {#if f.people.length || f.tags.length}
@@ -186,6 +234,10 @@
           {/each}
           <button class="link" onclick={clearFilters}>Clear</button>
         </div>
+      {/if}
+
+      {#if picked.size > 1}
+        <BulkBar ids={[...picked]} onclear={() => (picked = new Set())} />
       {/if}
 
       {#if store.error}
@@ -208,14 +260,17 @@
           {#each store.clips as c (c.id)}
             <button
               class="card"
-              class:selected={store.selected === c.id}
-              onclick={() => (store.selected = c.id)}
+              class:selected={store.selected === c.id || picked.has(c.id)}
+              onclick={(e) => pick(e, c.id)}
               ondblclick={() => store.openClip(c.id)}
-              aria-pressed={store.selected === c.id}
+              onkeydown={(e) => e.key === 'Enter' && store.openClip(c.id)}
+              aria-pressed={store.selected === c.id || picked.has(c.id)}
             >
               <div class="poster">
                 <img src={thumb(c.id, c.cacheReady)} alt="" loading="lazy" onload={show} onerror={hide} />
-                {#if !c.cacheReady}
+                {#if !c.cacheReady && c.prepError}
+                  <span class="badge failed mono" title={c.prepError}>couldn't prepare</span>
+                {:else if !c.cacheReady}
                   <span class="badge preparing mono">preparing</span>
                 {/if}
                 <span class="badge dur mono">{duration(c.durationMs)}</span>
@@ -233,45 +288,66 @@
       {/if}
     </main>
 
-    <aside class="panel details">
-      <span class="title">Details</span>
-      <div class="scroll col">
-        {#if detail}
-          <div class="big-poster">
-            <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
-          </div>
-          <ClipEditor clip={detail} />
-          <div class="muted small">Recorded {date(detail.recordedAt ?? detail.addedAt)}</div>
-          <div class="mono tech">
-            {detail.width}×{detail.height} · {detail.fps ? Math.round(detail.fps) : '–'} fps · {codec(
-              detail.videoCodec,
-            )} · {bytes(detail.sizeBytes)}
-          </div>
-          <div>
-            <div class="heading">Audio tracks</div>
-            {#each detail.tracks as t (t.idx)}
-              <div class="track"><span>{t.label}</span><span class="muted">{channels(t.channels)}</span></div>
-            {/each}
-          </div>
-          <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-          <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
-            {detail.cacheReady ? 'Open' : 'Preparing…'}
-          </button>
-          <button class="link remove" onclick={() => ((removing = detail), (removeError = ''))}>
-            Remove from library…
-          </button>
-        {:else}
-          <p class="muted small">Select a clip to see its details.</p>
-        {/if}
-      </div>
-    </aside>
+    {#if prefs.details}
+      <aside class="panel details">
+        <span class="title">Details</span>
+        <div class="scroll col">
+          {#if detail}
+            <div class="big-poster">
+              <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
+            </div>
+            <ClipEditor clip={detail} />
+            <div class="muted small">Recorded {date(detail.recordedAt ?? detail.addedAt)}</div>
+            <div class="mono tech">
+              {detail.width}×{detail.height} · {detail.fps ? Math.round(detail.fps) : '–'} fps · {codec(
+                detail.videoCodec,
+              )} · {bytes(detail.sizeBytes)}
+            </div>
+            <div>
+              <div class="heading">Audio tracks</div>
+              {#each detail.tracks as t (t.idx)}
+                <div class="track"><span>{t.label}</span><span class="muted">{channels(t.channels)}</span></div>
+              {/each}
+            </div>
+            <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
+            {#if store.library?.canReveal}
+              <button class="small" onclick={() => detail && void api.reveal({ target: 'clip', id: detail.id })}>
+                Show in folder
+              </button>
+            {/if}
+            {#if !detail.cacheReady && detail.prepError}
+              <div class="prep-error small" title={detail.prepError}>
+                Couldn't prepare this clip for playback. {explainError(detail.prepError)}
+              </div>
+              <button class="primary" onclick={() => detail && api.retryPrep(detail.id)}>Try again</button>
+            {:else}
+              <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
+                {detail.cacheReady ? 'Open' : 'Preparing…'}
+              </button>
+            {/if}
+            <button class="link remove" onclick={() => ((removing = detail), (removeError = ''))}>
+              Remove from library…
+            </button>
+          {:else}
+            <p class="muted small">Select a clip to see its details.</p>
+          {/if}
+        </div>
+      </aside>
+    {/if}
   </div>
 
   <footer class="mono">
     <span>{store.library?.clipCount ?? 0} clips</span>
     <span>{store.activeJobs} jobs running</span>
     <div class="grow"></div>
-    <span title="Library folder">{store.library?.root ?? ''}</span>
+    {#if store.library?.canReveal}
+      <button class="footlink" onclick={() => void api.reveal({ target: 'exports' })}>Exports folder</button>
+      <button class="footlink" title="Open the library folder" onclick={() => void api.reveal({ target: 'library' })}>
+        {store.library?.root ?? ''}
+      </button>
+    {:else}
+      <span title="Library folder">{store.library?.root ?? ''}</span>
+    {/if}
     <span>{bytes(store.library?.sizeBytes ?? 0)}</span>
   </footer>
 </div>
@@ -309,7 +385,7 @@
     color: var(--bad);
   }
   .app {
-    height: 100vh;
+    height: 100%;
     display: flex;
     flex-direction: column;
   }
@@ -334,6 +410,9 @@
   }
   .details .col {
     gap: 14px;
+  }
+  .details .col > :global(*) {
+    flex-shrink: 0;
   }
   .group {
     display: flex;
@@ -484,6 +563,14 @@
     font-size: 22px;
     font-weight: 700;
     margin: 0;
+    min-width: 0;
+    flex: 0 1 auto;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .toolbar > :global(*) {
+    white-space: nowrap;
   }
   .grow {
     flex: 1;
@@ -548,10 +635,17 @@
   .dur {
     right: 6px;
   }
-  .preparing {
+  .preparing,
+  .failed {
     left: 6px;
     color: var(--muted);
     font-weight: 400;
+  }
+  .failed {
+    color: var(--bad);
+  }
+  .prep-error {
+    color: var(--bad);
   }
   .cname {
     font-weight: 600;
@@ -628,6 +722,17 @@
     border-top: 1px solid var(--line);
     color: var(--muted);
     font-size: 12px;
+  }
+  .footlink {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+  }
+  .footlink:hover {
+    color: var(--text);
+    text-decoration: underline;
   }
   .visually-hidden {
     position: absolute;

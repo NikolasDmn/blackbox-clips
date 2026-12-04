@@ -198,7 +198,7 @@
 
 <style>
   .app {
-    height: 100vh;
+    height: 100%;
     display: flex;
     flex-direction: column;
   }

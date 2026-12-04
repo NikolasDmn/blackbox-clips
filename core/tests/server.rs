@@ -28,7 +28,7 @@ fn setup() -> Setup {
     std::fs::write(clip.join("a1.m4a"), b"b").unwrap();
     std::fs::write(clip.join("a3.m4a"), b"gap, not counted").unwrap();
     std::fs::create_dir(fixtures.join("not-a-clip")).unwrap();
-    let library = Library::open(dir.path().join("library")).unwrap();
+    let library = Library::open_in(dir.path().join("library"), dir.path().join("data")).unwrap();
     let core = Core::open(library, Tools::locate(), None).unwrap();
     let config = Config {
         ui_dir: None,
@@ -381,6 +381,63 @@ async fn imports_a_clip_end_to_end() {
         games,
         serde_json::json!([{ "id": 1, "name": "Valorant", "count": 1 }])
     );
+
+    // Renaming the clip renames its file, and a new game moves it.
+    wait_for("jobs to finish", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["state"] == "done")
+    })
+    .await;
+    let res = json(
+        send(
+            &s,
+            request(
+                "PATCH",
+                "/api/clips/1",
+                serde_json::json!({ "name": "Ace: final", "game": "Apex" }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["fileNote"], serde_json::Value::Null);
+    let detail = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(detail["filePath"], "clips/Apex/Ace_ final.mkv");
+    let moved = s.core.library.resolve("clips/Apex/Ace_ final.mkv");
+    assert_eq!(std::fs::read(&moved).unwrap(), original_bytes);
+    assert!(!s.core.library.clips_dir().join("Valorant").exists());
+
+    // Removing the clip does not bring the original back as new.
+    let res = send(&s, request("DELETE", "/api/clips/1", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    s.core.rescan();
+    wait_for("inbox to show the original as ignored", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "ignored"
+    })
+    .await;
+    // Until the user asks for it again.
+    let path = inbox[0]["path"].clone();
+    let res = json(
+        send(
+            &s,
+            post(
+                "/api/inbox/ignore",
+                serde_json::json!({ "paths": [path], "ignored": false }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["changed"], 1);
+    wait_for("inbox to show the original as new", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "new"
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -433,6 +490,26 @@ async fn a_corrupt_file_fails_without_a_clip_record() {
         .unwrap_or(0);
     assert_eq!(leftovers, 0);
     assert!(bad.exists());
+
+    // The inbox says why, and the job can be tried again.
+    wait_for("inbox to show the error", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox.as_array().unwrap().iter().any(|e| {
+            e["status"] == "error"
+                && e["error"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("not a playable video"))
+        })
+    })
+    .await;
+    let jobs = json(send(&s, get("/api/jobs")).await).await;
+    let failed = jobs.as_array().unwrap()[0]["id"].as_i64().unwrap();
+    let res = send(
+        &s,
+        post(&format!("/api/jobs/{failed}/retry"), serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1181,7 +1258,8 @@ async fn imports_a_dropped_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn moves_the_library_and_switches_back() {
     let dir = tempfile::tempdir().unwrap();
-    let mut library = Library::open(dir.path().join("old")).unwrap();
+    let data = dir.path().join("data");
+    let mut library = Library::open_in(dir.path().join("old"), &data).unwrap();
     let pointer = dir.path().join("config").join("library-location.txt");
     library.pointer = Some(pointer.clone());
     std::fs::create_dir_all(library.clips_dir().join("Apex")).unwrap();
@@ -1252,7 +1330,12 @@ async fn moves_the_library_and_switches_back() {
     assert_eq!(info["pendingLocation"], new.to_string_lossy().as_ref());
 
     // The copy opens as a library with the game, and the move job is done there.
-    let moved = Core::open(Library::open(&new).unwrap(), Tools::locate(), None).unwrap();
+    let moved_lib = Library::open_in(&new, s.dir.path().join("data")).unwrap();
+    assert_eq!(
+        moved_lib.data, s.core.library.data,
+        "the copy finds the same data"
+    );
+    let moved = Core::open(moved_lib, Tools::locate(), None).unwrap();
     let games: i64 = moved
         .db(|c| c.query_row("select count(*) from game", [], |r| r.get(0)))
         .unwrap();
@@ -1289,4 +1372,111 @@ async fn moves_the_library_and_switches_back() {
     .await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(blackbox_core::library::read_pointer(&pointer).unwrap(), old);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clip_that_cannot_be_prepared_says_why_and_can_retry() {
+    let s = setup();
+    s.core.start(1);
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Game')", [])?;
+            c.execute(
+                "insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                 values (5, 1, 'gone', 'clips/Game/gone.mp4', 'h', '2026-12-04T00:00:00Z')",
+                [],
+            )
+        })
+        .unwrap();
+    let prep_error = async || {
+        let clips = json(send(&s, get("/api/clips")).await).await;
+        clips[0]["prepError"].as_str().map(str::to_string)
+    };
+    assert_eq!(prep_error().await, None);
+    let res = send(&s, post("/api/clips/5/prepare", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    wait_for("the prep error", async || prep_error().await.is_some()).await;
+    let res = send(&s, post("/api/clips/6/prepare", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+}
+
+#[derive(Default)]
+struct FakeDesktop(std::sync::Mutex<Vec<String>>);
+
+impl blackbox_core::app::Desktop for FakeDesktop {
+    fn reveal(&self, path: &Path) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("reveal {}", path.display()));
+        Ok(())
+    }
+    fn open_folder(&self, path: &Path) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("open {}", path.display()));
+        Ok(())
+    }
+    fn copy_file(&self, path: &Path) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("copy {}", path.display()));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn file_actions_need_the_desktop_and_known_files() {
+    let s = setup();
+    let target = serde_json::json!({ "target": "exports" });
+    let res = send(&s, post("/api/files/reveal", target.clone())).await;
+    assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+
+    let fake = Arc::new(FakeDesktop::default());
+    let _ = s.core.desktop.set(fake.clone());
+    let info = json(send(&s, get("/api/library")).await).await;
+    assert_eq!(info["canReveal"], true);
+    let res = send(&s, post("/api/files/reveal", target)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let file = s.core.library.exports_dir().join("a.mp4");
+    std::fs::write(&file, b"x").unwrap();
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Game')", [])?;
+            c.execute(
+                "insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                 values (1, 1, 'c', 'clips/Game/c.mp4', 'h', 'now')",
+                [],
+            )?;
+            c.execute(
+                "insert into export (id, clip_id, file_path, created_at) values (3, 1, ?1, 'now')",
+                [file.to_string_lossy()],
+            )
+        })
+        .unwrap();
+    let res = send(
+        &s,
+        post(
+            "/api/files/copy",
+            serde_json::json!({ "target": "export", "id": 3 }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        &s,
+        post(
+            "/api/files/copy",
+            serde_json::json!({ "target": "export", "id": 4 }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let calls = fake.0.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].starts_with("open "));
+    assert_eq!(calls[1], format!("copy {}", file.display()));
 }

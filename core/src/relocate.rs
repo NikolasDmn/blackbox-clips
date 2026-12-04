@@ -1,6 +1,7 @@
 //! Change where the library lives. "Move" copies every file to an empty
-//! folder, checks each copy by size and hash, snapshots the database there,
-//! and points the app at it from the next start. The old folder is left as
+//! folder, checks each copy by size and hash, and points the app at it from
+//! the next start. The copy carries the library's id marker, so it finds the
+//! same database and cache in the app data folder. The old folder is left as
 //! it was; deleting it is up to the user. "Switch" points the app at a
 //! library that already exists elsewhere.
 
@@ -13,14 +14,15 @@ use crate::copy::{verified_copy, CopyError};
 use crate::jobs::{self, JobCtx, JobKind};
 use crate::library;
 
-/// Files that are copied separately (the database) or never (scratch).
+/// Files that are never copied: staged uploads, and what older versions
+/// kept in the library before it moved to the data folder.
 fn skipped(rel: &Path) -> bool {
     let first = rel
         .components()
         .next()
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .unwrap_or_default();
-    first == "tmp" || first.starts_with("blackbox.db")
+    matches!(first.as_str(), "tmp" | "uploads" | "cache" | "logs") || first.starts_with("blackbox.")
 }
 
 fn pointer(core: &Core) -> Result<&Path, String> {
@@ -112,6 +114,11 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, u64)>) -> std::io::Resu
     Ok(())
 }
 
+/// Scratch space for copies on the target drive, removed after the move.
+fn ctx_tmp(to: &Path) -> PathBuf {
+    to.join("tmp")
+}
+
 /// Copy every library file that is not at `to` yet. Files already there
 /// are complete, since each copy is renamed into place only once verified.
 fn copy_missing(
@@ -122,7 +129,7 @@ fn copy_missing(
     let mut files = Vec::new();
     walk(root, root, &mut files).map_err(|e| e.to_string())?;
     let total: u64 = files.iter().map(|f| f.1).sum();
-    let tmp = to.join("tmp");
+    let tmp = ctx_tmp(to);
     let mut done = 0u64;
     for (rel, size) in files {
         let dest = to.join(&rel);
@@ -165,6 +172,7 @@ pub(crate) async fn run(ctx: &JobCtx, to: &Path) -> Result<String, String> {
         }
         return Err(e);
     }
+    let _ = std::fs::remove_dir_all(ctx_tmp(to));
     library::write_pointer(&file, to).map_err(|e| e.to_string())?;
     *core.relocated.lock().unwrap() = Some(to.to_path_buf());
     core.emit(Event::Library);
@@ -204,18 +212,6 @@ async fn copy_all(ctx: &JobCtx, to: &Path) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())??;
     }
-    // A consistent snapshot of the database, then mark this job finished in
-    // the copy so it does not run again there.
-    let db = to.join("blackbox.db");
-    core.db(|c| c.execute("vacuum into ?1", [db.to_string_lossy()]))
-        .map_err(|e| format!("could not copy the database: {e}"))?;
-    let conn = rusqlite::Connection::open(&db).map_err(|e| e.to_string())?;
-    conn.execute(
-        "update job set state = 'done', progress = 1, updated_at = ?2 where id = ?1",
-        params![id, crate::app::now()],
-    )
-    .map_err(|e| e.to_string())?;
-    let _ = std::fs::create_dir_all(to.join("tmp"));
     ctx.progress(1.0);
     Ok(())
 }

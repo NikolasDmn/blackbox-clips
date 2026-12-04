@@ -73,6 +73,8 @@ pub struct JobView {
     pub id: i64,
     pub kind: String,
     pub label: String,
+    /// The clip a job works on, if any.
+    pub clip_id: Option<i64>,
     pub state: String,
     pub progress: f64,
     pub error: Option<String>,
@@ -127,7 +129,17 @@ pub fn list(core: &Core) -> Vec<JobView> {
         )?
         .query_map([], |r| {
             let payload: String = r.get(1)?;
-            let (kind, label) = match serde_json::from_str::<JobKind>(&payload) {
+            let parsed = serde_json::from_str::<JobKind>(&payload);
+            let clip_id = match &parsed {
+                Ok(
+                    JobKind::BuildCache { clip_id }
+                    | JobKind::Waveforms { clip_id }
+                    | JobKind::Export { clip_id, .. }
+                    | JobKind::Bake { clip_id, .. },
+                ) => Some(*clip_id),
+                _ => None,
+            };
+            let (kind, label) = match parsed {
                 Ok(JobKind::Import { path, .. }) => (
                     "import".to_string(),
                     Path::new(&path)
@@ -161,6 +173,7 @@ pub fn list(core: &Core) -> Vec<JobView> {
                 id: r.get(0)?,
                 kind,
                 label,
+                clip_id,
                 state: r.get(2)?,
                 progress: r.get(3)?,
                 error: r.get(4)?,
@@ -206,7 +219,16 @@ fn claim(core: &Core) -> Option<(i64, JobKind)> {
         let tx = c.unchecked_transaction()?;
         let next: Option<(i64, String)> = tx
             .query_row(
-                "select id, payload from job where state = 'queued' order by id limit 1",
+                // Playback prep first so a clip plays soon after its import,
+                // even behind a long queue of imports.
+                "select id, payload from job where state = 'queued'
+                 order by case kind
+                   when 'build_cache' then 0
+                   when 'export' then 1
+                   when 'bake' then 1
+                   when 'waveforms' then 3
+                   else 2 end, id
+                 limit 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -275,7 +297,9 @@ pub async fn worker(core: Arc<Core>) {
                         r
                     }
                     JobKind::BuildCache { clip_id } => {
-                        build_cache(&ctx, *clip_id).await.map(|_| None)
+                        let r = build_cache(&ctx, *clip_id).await;
+                        record_prep(&core, *clip_id, &r, ctx.cancelled());
+                        r.map(|_| None)
                     }
                     JobKind::Waveforms { clip_id } => {
                         build_waveforms(&ctx, *clip_id, |_| {}).await.map(|_| None)
@@ -293,7 +317,10 @@ pub async fn worker(core: Arc<Core>) {
                         crate::relocate::run(&ctx, Path::new(to)).await.map(Some)
                     }
                 };
-                if let JobKind::Import { .. } = &kind {
+                if let JobKind::Import { path, .. } = &kind {
+                    record_import(&core, path, &result, ctx.cancelled());
+                    // Republish so the row leaves "importing" right away.
+                    core.rescan();
                     core.emit(Event::Inbox);
                 }
                 let note = result.as_ref().ok().cloned().flatten();
@@ -311,6 +338,98 @@ pub async fn worker(core: Arc<Core>) {
             }
         }
     }
+}
+
+/// Keep why a clip's playback files failed, so the UI can say so instead of
+/// showing "preparing" forever. A cancel counts as a failure for the same
+/// reason.
+fn record_prep(core: &Core, clip_id: i64, result: &Result<(), String>, cancelled: bool) {
+    let error = match result {
+        Ok(()) => None,
+        Err(_) if cancelled => Some("cancelled".to_string()),
+        Err(e) => Some(e.clone()),
+    };
+    let _ = core.db(|c| {
+        c.execute(
+            "update clip set prep_error = ?2 where id = ?1",
+            params![clip_id, error],
+        )
+    });
+    core.emit(Event::Library);
+}
+
+/// Keep why an import failed, for the inbox row.
+pub(crate) fn record_import(
+    core: &Core,
+    path: &str,
+    result: &Result<Option<String>, String>,
+    cancelled: bool,
+) {
+    let error = match result {
+        Err(e) if !cancelled => Some(e.clone()),
+        _ => None,
+    };
+    let _ = core.db(|c| {
+        c.execute(
+            "update inbox_file set import_error = ?2 where path = ?1",
+            params![path, error],
+        )
+    });
+}
+
+/// Build a clip's playback files again after a failure.
+pub fn retry_prep(core: &Core, clip_id: i64) -> rusqlite::Result<bool> {
+    let exists: bool = core.db(|c| {
+        c.query_row("select count(*) from clip where id = ?1", [clip_id], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map(|n| n > 0)
+    })?;
+    if !exists {
+        return Ok(false);
+    }
+    let busy: i64 = core.db(|c| {
+        c.query_row(
+            "select count(*) from job where kind = 'build_cache' and state in ('queued', 'running')
+             and json_extract(payload, '$.clip_id') = ?1",
+            [clip_id],
+            |r| r.get(0),
+        )
+    })?;
+    core.db(|c| c.execute("update clip set prep_error = null where id = ?1", [clip_id]))?;
+    if busy == 0 {
+        enqueue(core, &JobKind::BuildCache { clip_id })?;
+    }
+    core.emit(Event::Library);
+    Ok(true)
+}
+
+/// Queue a failed or cancelled job again with the same work.
+pub fn retry(core: &Core, id: i64) -> rusqlite::Result<Option<i64>> {
+    let row: Option<(String, String)> = core.db(|c| {
+        c.query_row("select payload, state from job where id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+    })?;
+    let Some((payload, state)) = row else {
+        return Ok(None);
+    };
+    if state != "failed" && state != "cancelled" {
+        return Ok(None);
+    }
+    let Ok(kind) = serde_json::from_str::<JobKind>(&payload) else {
+        return Ok(None);
+    };
+    if let JobKind::BuildCache { clip_id } = kind {
+        retry_prep(core, clip_id)?;
+        return Ok(Some(id));
+    }
+    if let JobKind::Import { path, .. } = &kind {
+        record_import(core, path, &Ok(None), false);
+        core.emit(Event::Inbox);
+    }
+    enqueue(core, &kind).map(Some)
 }
 
 pub(crate) struct JobCtx {
@@ -441,6 +560,8 @@ async fn import(
                 return Ok(None);
             }
             let clip_id = tx.last_insert_rowid();
+            // Importing on purpose undoes an earlier remove or ignore.
+            tx.execute("delete from dismissed where hash = ?1", [&copied.hash])?;
             for a in &info.audio {
                 tx.execute(
                     "insert into audio_track (clip_id, idx, label, codec, channels) values (?1, ?2, ?3, ?4, ?5)",
@@ -909,4 +1030,37 @@ pub(crate) async fn render(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_prep_runs_before_queued_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::Library::open_in(dir.path().join("lib"), dir.path().join("data")).unwrap();
+        let core = Core::open(lib, media::Tools::locate(), None).unwrap();
+        for i in 0..3 {
+            enqueue(
+                &core,
+                &JobKind::Import {
+                    path: format!("/x/{i}.mp4"),
+                    game: "g".into(),
+                    delete_original: false,
+                    uploaded: false,
+                },
+            )
+            .unwrap();
+        }
+        enqueue(&core, &JobKind::Waveforms { clip_id: 9 }).unwrap();
+        enqueue(&core, &JobKind::BuildCache { clip_id: 7 }).unwrap();
+        let kinds: Vec<&str> = std::iter::from_fn(|| claim(&core))
+            .map(|(_, k)| k.name())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["build_cache", "import", "import", "import", "waveforms"]
+        );
+    }
 }

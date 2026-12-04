@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, VIDEO_EXTS, type InboxEntry, type InboxStatus } from '../lib/api';
-  import { bytes, date } from '../lib/format';
+  import { bytes, date, explainError } from '../lib/format';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
@@ -8,6 +8,7 @@
   let selected = $state(new Set<string>());
   let game = $state<string | null>(null);
   let showImported = $state(false);
+  let showIgnored = $state(false);
   let newPath = $state('');
   let message = $state('');
   let busy = $state(false);
@@ -24,10 +25,12 @@
   });
 
   const importedCount = $derived(store.inbox.filter((e) => e.status === 'imported').length);
+  const ignoredCount = $derived(store.inbox.filter((e) => e.status === 'ignored').length);
 
   const rows = $derived(
     store.inbox
       .filter((e) => showImported || e.status !== 'imported')
+      .filter((e) => showIgnored || e.status !== 'ignored')
       .filter((e) => game === null || e.game === game)
       .sort((a, b) => b.mtimeMs - a.mtimeMs),
   );
@@ -88,6 +91,16 @@
     });
   };
 
+  const ignoreSelected = () =>
+    run(async () => {
+      const paths = [...selected];
+      await api.setIgnored(paths, true);
+      selected = new Set();
+      message = `${paths.length} file${paths.length === 1 ? '' : 's'} ignored. Turn on “Show ignored” to bring them back.`;
+    });
+
+  const unignore = (path: string) => run(() => api.setIgnored([path], false));
+
   const addTyped = () =>
     run(async () => {
       await api.addSource(newPath);
@@ -102,7 +115,8 @@
     new: 'new',
     importing: 'importing',
     imported: 'in library',
-    error: 'error',
+    ignored: 'ignored',
+    error: "couldn't import",
   };
 </script>
 
@@ -179,6 +193,11 @@
           <input type="checkbox" bind:checked={showImported} /> Show {importedCount} already in library
         </label>
       {/if}
+      {#if ignoredCount > 0}
+        <label class="muted small check">
+          <input type="checkbox" bind:checked={showIgnored} /> Show {ignoredCount} ignored
+        </label>
+      {/if}
     </div>
 
     <section class="panel table-wrap">
@@ -220,7 +239,22 @@
                 <td>{e.game}</td>
                 <td class="mono small">{date(e.mtimeMs)}</td>
                 <td class="mono small num">{bytes(e.size)}</td>
-                <td class="mono small status {e.status}" title={e.error ?? ''}>{STATUS[e.status]}</td>
+                <td class="mono small status {e.status}" title={e.error ?? ''}>
+                  {STATUS[e.status]}
+                  {#if e.status === 'error' && e.error}
+                    <div class="why">{explainError(e.error)}</div>
+                  {:else if e.status === 'ignored'}
+                    <button
+                      class="small unignore"
+                      onclick={(ev) => {
+                        ev.stopPropagation();
+                        void unignore(e.path);
+                      }}
+                    >
+                      Show again
+                    </button>
+                  {/if}
+                </td>
               </tr>
             {:else}
               <tr>
@@ -236,7 +270,7 @@
 
     <div class="actions">
       <span class="muted small">
-        {chosen.length} selected · {bytes(chosenBytes)}. Clips are copied into the library{deleteOriginals
+        {chosen.length ? `${chosen.length} selected · ${bytes(chosenBytes)}. ` : ''}Clips are copied into the library{deleteOriginals
           ? '. Each original goes to the system trash once its copy checks out.'
           : '; the originals stay where they are.'}
       </span>
@@ -245,6 +279,7 @@
         <input type="checkbox" checked={deleteOriginals} onchange={(e) => (deleteChoice = e.currentTarget.checked)} />
         Delete originals after import
       </label>
+      <button onclick={ignoreSelected} disabled={busy || chosen.length === 0}>Ignore</button>
       <button class="primary" onclick={importSelected} disabled={busy || chosen.length === 0}>
         Import {chosen.length || ''} clip{chosen.length === 1 ? '' : 's'}
       </button>
@@ -281,7 +316,7 @@
     accent-color: var(--bad);
   }
   .app {
-    height: 100vh;
+    height: 100%;
     display: flex;
     flex-direction: column;
   }
@@ -444,6 +479,15 @@
   }
   .status.error {
     color: var(--bad);
+  }
+  .unignore {
+    margin-left: 8px;
+  }
+  .why {
+    font-family: var(--sans);
+    color: var(--muted);
+    white-space: normal;
+    max-width: 260px;
   }
   .status.importing,
   .status.recording {

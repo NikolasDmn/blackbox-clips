@@ -1,7 +1,7 @@
 //! Serves the core and the built UI to a normal browser. This is the Docker
 //! shell later, and the browser fallback now.
 //!
-//! Usage: blackbox-server [--library DIR] [--ui DIR | --no-ui] [--fixtures DIR]
+//! Usage: blackbox-server [--library DIR] [--data DIR] [--ui DIR | --no-ui] [--fixtures DIR]
 //!                        [--port N] [--allow-origin URL]...
 
 use std::path::PathBuf;
@@ -9,6 +9,7 @@ use std::path::PathBuf;
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
     let mut library: Option<PathBuf> = None;
+    let mut data = blackbox_core::library::data_base();
     let mut ui = Some(PathBuf::from("ui/dist"));
     let mut fixtures = None;
     let mut port = 0u16;
@@ -22,6 +23,7 @@ async fn main() -> std::io::Result<()> {
         };
         match arg.as_str() {
             "--library" => library = Some(value().into()),
+            "--data" => data = value().into(),
             "--ui" => ui = Some(value().into()),
             "--no-ui" => ui = None,
             "--fixtures" | "--media" => fixtures = Some(PathBuf::from(value())),
@@ -32,9 +34,13 @@ async fn main() -> std::io::Result<()> {
     }
 
     let library = match library {
-        Some(dir) => blackbox_core::Library::open(dir)?,
-        None => blackbox_core::library::open_default()?,
+        Some(dir) => blackbox_core::Library::open_in(dir, &data)?,
+        None => blackbox_core::library::open_default_in(&data)?,
     };
+    let _lock = library.lock().unwrap_or_else(|e| {
+        eprintln!("{e}: {}", library.root.display());
+        std::process::exit(1)
+    });
     let core = blackbox_core::Core::open(library, blackbox_core::media::Tools::locate(), None)
         .map_err(std::io::Error::other)?;
     core.start(2);
@@ -43,6 +49,7 @@ async fn main() -> std::io::Result<()> {
     let listener = blackbox_core::bind_local(port)?;
     let addr = listener.local_addr()?;
     println!("Library: {}", core.library.root.display());
+    println!("Data: {}", core.library.data.display());
     println!("Blackbox Clips core on http://{addr}/?t={token}");
 
     let config = blackbox_core::Config {
@@ -56,7 +63,7 @@ async fn main() -> std::io::Result<()> {
 
 fn usage(msg: &str) -> ! {
     eprintln!(
-        "{msg}\nusage: blackbox-server [--library DIR] [--ui DIR | --no-ui] [--fixtures DIR] [--port N] [--allow-origin URL]..."
+        "{msg}\nusage: blackbox-server [--library DIR] [--data DIR] [--ui DIR | --no-ui] [--fixtures DIR] [--port N] [--allow-origin URL]..."
     );
     std::process::exit(2)
 }

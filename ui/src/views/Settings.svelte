@@ -4,11 +4,13 @@
   import Confirm from '../lib/Confirm.svelte';
   import { bytes } from '../lib/format';
   import Header from '../lib/Header.svelte';
+  import { prefs, SCALES } from '../lib/prefs.svelte';
   import { store } from '../lib/store.svelte';
 
   const SECTIONS = [
     ['library', 'Library'],
     ['storage', 'Storage'],
+    ['interface', 'Interface'],
     ['playback', 'Playback'],
     ['encoding', 'Encoding'],
     ['tools', 'ffmpeg'],
@@ -212,6 +214,22 @@
           </p>
         </section>
 
+        <section class="panel" id="interface">
+          <span class="title">Interface</span>
+          <label class="row">
+            Interface size
+            <select value={prefs.value.scale} onchange={(e) => prefs.set({ scale: Number(e.currentTarget.value) })}>
+              {#each SCALES as s (s)}
+                <option value={s}>{s}%</option>
+              {/each}
+            </select>
+          </label>
+          <p class="muted small">
+            Makes text and controls larger or smaller on this computer. Ctrl and plus or minus do the same, and Ctrl and
+            0 resets it. This applies right away and does not need saving.
+          </p>
+        </section>
+
         <section class="panel" id="playback">
           <span class="title">Playback</span>
           <label class="row">
@@ -341,7 +359,7 @@
 
 <style>
   .app {
-    height: 100vh;
+    height: 100%;
     display: flex;
     flex-direction: column;
   }

@@ -48,6 +48,19 @@ pub struct Core {
     /// Set once the library was copied or switched to another folder; the
     /// app uses it from the next start.
     pub relocated: Mutex<Option<PathBuf>>,
+    /// File manager and clipboard actions, set by the desktop shell.
+    pub desktop: std::sync::OnceLock<Arc<dyn Desktop>>,
+}
+
+/// Things only a desktop shell can do with files. Paths always come from the
+/// library or the database, never from a request.
+pub trait Desktop: Send + Sync {
+    /// Show a file selected in the system file manager.
+    fn reveal(&self, path: &std::path::Path) -> Result<(), String>;
+    /// Open a folder in the system file manager.
+    fn open_folder(&self, path: &std::path::Path) -> Result<(), String>;
+    /// Put a file on the clipboard, ready to paste into a chat or a folder.
+    fn copy_file(&self, path: &std::path::Path) -> Result<(), String>;
 }
 
 pub fn now() -> String {
@@ -88,6 +101,7 @@ impl Core {
             autostart: std::sync::OnceLock::new(),
             restart: std::sync::OnceLock::new(),
             relocated: Mutex::new(None),
+            desktop: std::sync::OnceLock::new(),
         }))
     }
 
@@ -151,6 +165,30 @@ impl Core {
         self.db(|c| {
             c.execute("insert or ignore into game (name) values (?1)", [name])?;
             c.query_row("select id from game where name = ?1", [name], |r| r.get(0))
+        })
+    }
+
+    /// Content the user removed or ignored; the inbox hides it.
+    pub fn is_dismissed(&self, hash: &str) -> bool {
+        self.db(|c| {
+            c.query_row(
+                "select 1 from dismissed where hash = ?1",
+                [hash],
+                |_| Ok(()),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .is_some()
+    }
+
+    pub fn dismiss(&self, hash: &str, name: &str) -> rusqlite::Result<usize> {
+        self.db(|c| {
+            c.execute(
+                "insert or ignore into dismissed (hash, name, dismissed_at) values (?1, ?2, ?3)",
+                params![hash, name, now()],
+            )
         })
     }
 
