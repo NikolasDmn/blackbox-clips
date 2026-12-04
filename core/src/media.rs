@@ -251,14 +251,17 @@ pub async fn probe(tools: &Tools, file: &Path) -> Result<ProbeInfo, MediaError> 
 /// How to turn the source video into a proxy every webview can play.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProxyMode {
-    /// H.264 already: copy the stream into MP4.
+    /// A codec the webview plays already: copy the stream into MP4.
     Remux,
     /// Anything else: encode once with a fast preset.
     Transcode,
 }
 
+/// H.264 plays everywhere. WebView2 on Windows also plays AV1 itself, with
+/// the GPU where it can, which copes with NVIDIA AV1 recordings that
+/// software decoders reject, so AV1 is copied there too.
 pub fn proxy_mode(info: &ProbeInfo) -> ProxyMode {
-    if info.video_codec == "h264" {
+    if info.video_codec == "h264" || (cfg!(windows) && info.video_codec == "av1") {
         ProxyMode::Remux
     } else {
         ProxyMode::Transcode
@@ -579,6 +582,18 @@ mod tests {
         assert_eq!(info.audio[1].title.as_deref(), Some("Discord"));
         assert_eq!(info.creation_time.as_deref(), Some("2026-11-18T21:42:00Z"));
         assert_eq!(proxy_mode(&info), ProxyMode::Transcode);
+    }
+
+    #[test]
+    fn copies_av1_on_windows_only() {
+        let json = r#"{"streams":[{"codec_type":"video","codec_name":"av1"}],"format":{}}"#;
+        let info = parse_probe(json).unwrap();
+        let want = if cfg!(windows) {
+            ProxyMode::Remux
+        } else {
+            ProxyMode::Transcode
+        };
+        assert_eq!(proxy_mode(&info), want);
     }
 
     #[test]
