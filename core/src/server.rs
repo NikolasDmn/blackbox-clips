@@ -1288,7 +1288,7 @@ async fn timing(State(core): State<AppState>, Json(t): Json<Timing>) -> Json<ser
         .collect();
     let line = format!("{} {} {:.0}ms\n", crate::app::now(), name, t.ms);
     eprint!("timing: {line}");
-    let path = core.library.root.join("logs").join("timing.log");
+    let path = core.library.logs_dir().join("timing.log");
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }

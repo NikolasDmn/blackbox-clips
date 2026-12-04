@@ -1039,7 +1039,7 @@ mod tests {
     #[test]
     fn playback_prep_runs_before_queued_imports() {
         let dir = tempfile::tempdir().unwrap();
-        let lib = crate::Library::open(dir.path()).unwrap();
+        let lib = crate::Library::open_in(dir.path().join("lib"), dir.path().join("data")).unwrap();
         let core = Core::open(lib, media::Tools::locate(), None).unwrap();
         for i in 0..3 {
             enqueue(

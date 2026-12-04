@@ -1,11 +1,24 @@
-//! The library folder: database, imported originals, rebuildable cache and
-//! exports. Everything lives under one root so the folder can be moved.
+//! The library folder holds what the user cares about: imported clips,
+//! exports and the library trash. The database, the rebuildable playback
+//! cache, scratch files and logs live in the app's data folder, one per
+//! library, so the library folder stays clean.
+//!
+//! A library is recognised by a small marker file holding its id; the data
+//! folder is named after that id. Moving the library folder keeps the id, so
+//! the app finds its data again.
 
 use std::path::{Path, PathBuf};
+
+/// Marks a folder as a library and names its data folder.
+pub const MARKER: &str = ".blackbox-library";
+/// Where the database lived before it moved to the data folder.
+const LEGACY_DB: &str = "blackbox.db";
 
 #[derive(Clone, Debug)]
 pub struct Library {
     pub root: PathBuf,
+    /// This library's folder in the app data folder.
+    pub data: PathBuf,
     /// The small file outside the library that remembers where it is. None
     /// when the location was given on the command line or in
     /// `BLACKBOX_LIBRARY`, which the app cannot change.
@@ -13,36 +26,51 @@ pub struct Library {
 }
 
 impl Library {
+    /// Open the library at `root`, with its data in the app's data folder.
     pub fn open(root: impl Into<PathBuf>) -> std::io::Result<Self> {
+        Self::open_in(root, data_base())
+    }
+
+    /// Open the library at `root` with data under `data_base`. Moves a
+    /// database and cache left in the library by an older version.
+    pub fn open_in(root: impl Into<PathBuf>, data_base: impl AsRef<Path>) -> std::io::Result<Self> {
+        let root = root.into();
+        std::fs::create_dir_all(&root)?;
+        let id = library_id(&root)?;
         let lib = Self {
-            root: root.into(),
+            data: data_base.as_ref().join("libraries").join(id),
+            root,
             pointer: None,
         };
         for dir in [
             lib.clips_dir(),
+            lib.exports_dir(),
             lib.cache_root(),
             lib.tmp_dir(),
-            lib.exports_dir(),
         ] {
             std::fs::create_dir_all(dir)?;
         }
+        migrate_legacy(&lib)?;
         Ok(lib)
     }
 
     pub fn db_path(&self) -> PathBuf {
-        self.root.join("blackbox.db")
+        self.data.join("blackbox.db")
     }
     pub fn clips_dir(&self) -> PathBuf {
         self.root.join("clips")
     }
     pub fn cache_root(&self) -> PathBuf {
-        self.root.join("cache")
+        self.data.join("cache")
     }
     pub fn cache_dir(&self, clip_id: i64) -> PathBuf {
         self.cache_root().join(clip_id.to_string())
     }
     pub fn tmp_dir(&self) -> PathBuf {
-        self.root.join("tmp")
+        self.data.join("tmp")
+    }
+    pub fn logs_dir(&self) -> PathBuf {
+        self.data.join("logs")
     }
     pub fn exports_dir(&self) -> PathBuf {
         self.root.join("exports")
@@ -53,7 +81,7 @@ impl Library {
     /// clear its temporary files. The lock is released when the returned
     /// value is dropped or the process exits, including on a crash.
     pub fn lock(&self) -> Result<LibraryLock, LockError> {
-        let path = self.root.join("blackbox.lock");
+        let path = self.data.join("blackbox.lock");
         let file = std::fs::OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -116,7 +144,12 @@ pub fn default_root() -> PathBuf {
 
 /// Open the library at its usual location, which the user can change.
 pub fn open_default() -> std::io::Result<Library> {
-    let mut lib = Library::open(default_root())?;
+    open_default_in(data_base())
+}
+
+/// Like [`open_default`] with the app data in `data_base`.
+pub fn open_default_in(data_base: impl AsRef<Path>) -> std::io::Result<Library> {
+    let mut lib = Library::open_in(default_root(), data_base)?;
     if std::env::var_os("BLACKBOX_LIBRARY").is_none() {
         lib.pointer = pointer_path();
     }
@@ -146,7 +179,101 @@ pub fn write_pointer(file: &Path, root: &Path) -> std::io::Result<()> {
 
 /// True when `dir` holds a Blackbox Clips library.
 pub fn is_library(dir: &Path) -> bool {
-    dir.join("blackbox.db").is_file()
+    dir.join(MARKER).is_file() || dir.join(LEGACY_DB).is_file()
+}
+
+/// The app's data folder: `BLACKBOX_DATA` if set, else the per-user local
+/// data folder (AppData\Local on Windows, ~/.local/share on Linux).
+pub fn data_base() -> PathBuf {
+    if let Some(dir) = std::env::var_os("BLACKBOX_DATA") {
+        return dir.into();
+    }
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("Blackbox Clips")
+}
+
+/// Read the library's id from its marker, or give a new library one.
+fn library_id(root: &Path) -> std::io::Result<String> {
+    let marker = root.join(MARKER);
+    if let Ok(text) = std::fs::read_to_string(&marker) {
+        let id = text.trim();
+        if !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric()) {
+            return Ok(id.to_string());
+        }
+    }
+    let id = crate::token::generate()[..16].to_string();
+    std::fs::write(&marker, format!("{id}\n"))?;
+    hide(&marker);
+    Ok(id)
+}
+
+#[cfg(windows)]
+fn hide(path: &Path) {
+    // FILE_ATTRIBUTE_HIDDEN, through attrib so no extra dependency is needed.
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("attrib")
+        .arg("+h")
+        .arg(path)
+        .creation_flags(0x0800_0000)
+        .status();
+}
+
+#[cfg(not(windows))]
+fn hide(_: &Path) {}
+
+/// Move what older versions kept in the library folder into the data folder:
+/// the database, the playback cache and logs. Scratch files are dropped.
+fn migrate_legacy(lib: &Library) -> std::io::Result<()> {
+    let old_db = lib.root.join(LEGACY_DB);
+    if old_db.is_file() {
+        if !lib.db_path().exists() {
+            // A consistent copy, including anything still in the WAL.
+            let conn = rusqlite::Connection::open(&old_db).map_err(std::io::Error::other)?;
+            conn.execute("vacuum into ?1", [lib.db_path().to_string_lossy()])
+                .map_err(std::io::Error::other)?;
+            drop(conn);
+        }
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(lib.root.join(format!("{LEGACY_DB}{ext}")));
+        }
+    }
+    move_dir_contents(&lib.root.join("cache"), &lib.cache_root())?;
+    move_dir_contents(&lib.root.join("logs"), &lib.logs_dir())?;
+    let _ = std::fs::remove_dir_all(lib.root.join("tmp"));
+    let _ = std::fs::remove_file(lib.root.join("blackbox.lock"));
+    Ok(())
+}
+
+/// Move every entry of `from` into `to` and remove `from`. Renames when it
+/// can and copies across drives. Entries already in `to` are kept.
+fn move_dir_contents(from: &Path, to: &Path) -> std::io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(from) else {
+        return Ok(());
+    };
+    std::fs::create_dir_all(to)?;
+    for e in entries.flatten() {
+        let dest = to.join(e.file_name());
+        if dest.exists() {
+            continue;
+        }
+        if std::fs::rename(e.path(), &dest).is_err() {
+            copy_tree(&e.path(), &dest)?;
+        }
+    }
+    std::fs::remove_dir_all(from)
+}
+
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    if from.is_dir() {
+        std::fs::create_dir_all(to)?;
+        for e in std::fs::read_dir(from)?.flatten() {
+            copy_tree(&e.path(), &to.join(e.file_name()))?;
+        }
+        Ok(())
+    } else {
+        std::fs::copy(from, to).map(|_| ())
+    }
 }
 
 /// A file or folder name that is safe on Windows and Linux: keeps letters
@@ -230,9 +357,52 @@ mod tests {
     }
 
     #[test]
+    fn data_lives_outside_the_library_and_follows_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let lib = Library::open_in(dir.path().join("lib"), &data).unwrap();
+        assert!(lib.data.starts_with(&data));
+        assert!(!lib.db_path().starts_with(&lib.root));
+        assert!(!lib.cache_root().starts_with(&lib.root));
+        assert!(is_library(&lib.root));
+        // A moved library keeps its id and so its data.
+        std::fs::rename(&lib.root, dir.path().join("moved")).unwrap();
+        let again = Library::open_in(dir.path().join("moved"), &data).unwrap();
+        assert_eq!(again.data, lib.data);
+    }
+
+    #[test]
+    fn an_old_library_moves_its_database_and_cache_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        std::fs::create_dir_all(root.join("cache/7")).unwrap();
+        std::fs::write(root.join("cache/7/thumb.jpg"), b"jpg").unwrap();
+        std::fs::create_dir_all(root.join("tmp")).unwrap();
+        std::fs::write(root.join("tmp/x.part"), b"x").unwrap();
+        {
+            let c = crate::db::open(&root.join(LEGACY_DB)).unwrap();
+            c.execute("insert into game (name) values ('Valorant')", [])
+                .unwrap();
+        }
+        let lib = Library::open_in(&root, dir.path().join("data")).unwrap();
+        assert!(!root.join(LEGACY_DB).exists());
+        assert!(!root.join("cache").exists());
+        assert!(!root.join("tmp").exists());
+        assert_eq!(
+            std::fs::read(lib.cache_root().join("7/thumb.jpg")).unwrap(),
+            b"jpg"
+        );
+        let c = crate::db::open(&lib.db_path()).unwrap();
+        let game: String = c
+            .query_row("select name from game", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(game, "Valorant");
+    }
+
+    #[test]
     fn only_one_lock_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
-        let lib = Library::open(dir.path()).unwrap();
+        let lib = Library::open_in(dir.path().join("lib"), dir.path().join("data")).unwrap();
         let held = lib.lock().unwrap();
         assert!(matches!(lib.lock(), Err(LockError::InUse)));
         drop(held);
@@ -242,7 +412,7 @@ mod tests {
     #[test]
     fn relative_paths_use_forward_slashes() {
         let dir = tempfile::tempdir().unwrap();
-        let lib = Library::open(dir.path()).unwrap();
+        let lib = Library::open_in(dir.path().join("lib"), dir.path().join("data")).unwrap();
         let p = lib.clips_dir().join("Valorant").join("1_ace.mp4");
         assert_eq!(lib.relative(&p).unwrap(), "clips/Valorant/1_ace.mp4");
         assert_eq!(lib.resolve("clips/Valorant/1_ace.mp4"), p);

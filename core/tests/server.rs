@@ -28,7 +28,7 @@ fn setup() -> Setup {
     std::fs::write(clip.join("a1.m4a"), b"b").unwrap();
     std::fs::write(clip.join("a3.m4a"), b"gap, not counted").unwrap();
     std::fs::create_dir(fixtures.join("not-a-clip")).unwrap();
-    let library = Library::open(dir.path().join("library")).unwrap();
+    let library = Library::open_in(dir.path().join("library"), dir.path().join("data")).unwrap();
     let core = Core::open(library, Tools::locate(), None).unwrap();
     let config = Config {
         ui_dir: None,
@@ -1258,7 +1258,8 @@ async fn imports_a_dropped_file() {
 #[tokio::test(flavor = "multi_thread")]
 async fn moves_the_library_and_switches_back() {
     let dir = tempfile::tempdir().unwrap();
-    let mut library = Library::open(dir.path().join("old")).unwrap();
+    let data = dir.path().join("data");
+    let mut library = Library::open_in(dir.path().join("old"), &data).unwrap();
     let pointer = dir.path().join("config").join("library-location.txt");
     library.pointer = Some(pointer.clone());
     std::fs::create_dir_all(library.clips_dir().join("Apex")).unwrap();
@@ -1329,7 +1330,12 @@ async fn moves_the_library_and_switches_back() {
     assert_eq!(info["pendingLocation"], new.to_string_lossy().as_ref());
 
     // The copy opens as a library with the game, and the move job is done there.
-    let moved = Core::open(Library::open(&new).unwrap(), Tools::locate(), None).unwrap();
+    let moved_lib = Library::open_in(&new, s.dir.path().join("data")).unwrap();
+    assert_eq!(
+        moved_lib.data, s.core.library.data,
+        "the copy finds the same data"
+    );
+    let moved = Core::open(moved_lib, Tools::locate(), None).unwrap();
     let games: i64 = moved
         .db(|c| c.query_row("select count(*) from game", [], |r| r.get(0)))
         .unwrap();
