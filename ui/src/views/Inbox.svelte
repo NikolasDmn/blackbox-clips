@@ -35,7 +35,7 @@
       .sort((a, b) => b.mtimeMs - a.mtimeMs),
   );
 
-  const selectable = (e: InboxEntry) => e.status === 'new' || e.status === 'error';
+  const selectable = (e: InboxEntry) => e.status === 'new' || e.status === 'error' || e.status === 'missing';
 
   // Drop selections that are no longer importable.
   $effect(() => {
@@ -116,6 +116,7 @@
     importing: 'importing',
     imported: 'in library',
     ignored: 'ignored',
+    missing: 'missing in library',
     error: "couldn't import",
   };
 </script>
@@ -243,6 +244,8 @@
                   {STATUS[e.status]}
                   {#if e.status === 'error' && e.error}
                     <div class="why">{explainError(e.error)}</div>
+                  {:else if e.status === 'missing'}
+                    <div class="why">The library's copy is gone. Import this to put it back.</div>
                   {:else if e.status === 'ignored'}
                     <button
                       class="small unignore"

@@ -130,6 +130,8 @@ export interface ClipSummary {
   cacheReady: boolean;
   /** Why the playback files could not be built, until a retry works. */
   prepError: string | null;
+  /** The library file is gone; import the original again to put it back. */
+  fileMissing: boolean;
   people: string[];
   tags: string[];
 }
@@ -231,7 +233,7 @@ export interface Source {
   exists: boolean;
 }
 
-export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'error';
+export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'missing' | 'error';
 
 export interface InboxEntry {
   path: string;

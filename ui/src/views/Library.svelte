@@ -268,7 +268,11 @@
             >
               <div class="poster">
                 <img src={thumb(c.id, c.cacheReady)} alt="" loading="lazy" onload={show} onerror={hide} />
-                {#if !c.cacheReady && c.prepError}
+                {#if c.fileMissing}
+                  <span class="badge failed mono" title="The file is missing from the library folder">
+                    file missing
+                  </span>
+                {:else if !c.cacheReady && c.prepError}
                   <span class="badge failed mono" title={c.prepError}>couldn't prepare</span>
                 {:else if !c.cacheReady}
                   <span class="badge preparing mono">preparing</span>
@@ -310,7 +314,12 @@
               {/each}
             </div>
             <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-            {#if store.library?.canReveal}
+            {#if detail.fileMissing}
+              <div class="prep-error small">
+                The file is missing from the library folder. If you still have the original, import it again from the
+                Inbox to put it back. Until then it can play but not export.
+              </div>
+            {:else if store.library?.canReveal}
               <button class="small" onclick={() => detail && void api.reveal({ target: 'clip', id: detail.id })}>
                 Show in folder
               </button>

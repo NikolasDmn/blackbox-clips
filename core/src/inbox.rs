@@ -33,6 +33,9 @@ pub enum Status {
     Imported,
     /// Removed from the library, or ignored by the user.
     Ignored,
+    /// In the library, but the library's copy is gone. Importing it again
+    /// puts the file back.
+    Missing,
     Error,
 }
 
@@ -147,6 +150,19 @@ fn cached(core: &Core, f: &Found) -> Option<Cached> {
     .flatten()
 }
 
+/// The hash of a source file from the last scan, if the file has not
+/// changed since.
+pub fn known_hash(core: &Core, path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let f = Found {
+        path: path.to_path_buf(),
+        game: String::new(),
+        size: meta.len(),
+        mtime_ms: millis(meta.modified().ok()?),
+    };
+    cached(core, &f)?.hash
+}
+
 /// Scan every source, hash new stable files, and publish the inbox.
 pub async fn refresh(core: &Arc<Core>) -> bool {
     let sources = core.source_paths();
@@ -215,7 +231,13 @@ fn publish(core: &Core, found: &[Found], now_ms: i64) {
                     }) => (Status::Error, error),
                     Some(Cached {
                         hash: Some(hash), ..
-                    }) if core.clip_with_hash(&hash).is_some() => (Status::Imported, None),
+                    }) if core.clip_with_hash(&hash).is_some() => {
+                        if core.clip_file_missing(&hash) {
+                            (Status::Missing, None)
+                        } else {
+                            (Status::Imported, None)
+                        }
+                    }
                     Some(Cached {
                         hash: Some(hash), ..
                     }) if core.is_dismissed(&hash) => (Status::Ignored, None),
@@ -292,7 +314,9 @@ pub fn entries(core: &Core) -> Vec<InboxEntry> {
 /// because network and removable drives drop events.
 pub async fn watch(core: Arc<Core>) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<()>();
-    let mut watched: Vec<PathBuf> = Vec::new();
+    // Folders being watched now. One that could not be watched, such as a
+    // drive that is not plugged in, is tried again on every pass.
+    let mut watched: HashSet<PathBuf> = HashSet::new();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if res.is_ok() {
             let _ = tx.send(());
@@ -301,23 +325,29 @@ pub async fn watch(core: Arc<Core>) {
     .ok();
 
     loop {
-        // Follow changes to the source list.
-        let wanted: Vec<PathBuf> = core.source_paths().into_iter().map(|(_, p)| p).collect();
+        let wanted: HashSet<PathBuf> = core.source_paths().into_iter().map(|(_, p)| p).collect();
         if let Some(w) = watcher.as_mut() {
-            if wanted != watched {
-                for p in &watched {
-                    let _ = w.unwatch(p);
+            watched.retain(|p| {
+                if wanted.contains(p) && p.is_dir() {
+                    return true;
                 }
-                for p in &wanted {
-                    let _ = w.watch(p, RecursiveMode::Recursive);
+                let _ = w.unwatch(p);
+                false
+            });
+            for p in &wanted {
+                if !watched.contains(p) && w.watch(p, RecursiveMode::Recursive).is_ok() {
+                    watched.insert(p.clone());
                 }
-                watched = wanted;
             }
         }
+        let unwatched = wanted.len() > watched.len();
 
         let busy = refresh(&core).await;
+        crate::files::check_missing(&core, None);
         let wait = if busy {
             Duration::from_secs(2)
+        } else if unwatched {
+            Duration::from_secs(15)
         } else {
             Duration::from_secs(60)
         };

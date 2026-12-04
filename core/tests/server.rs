@@ -376,6 +376,52 @@ async fn imports_a_clip_end_to_end() {
     )
     .await;
     assert_eq!(res["queued"], 0);
+
+    // A library file deleted by hand is noticed, and importing the original
+    // again puts it back.
+    let copy_rel = detail["filePath"].as_str().unwrap().to_string();
+    std::fs::remove_file(s.core.library.resolve(&copy_rel)).unwrap();
+    let detail = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+    assert_eq!(detail["fileMissing"], true);
+    let res = send(
+        &s,
+        post(
+            &format!("/api/clips/{id}/export/estimate"),
+            serde_json::json!({ "output": "joined", "mode": "fast" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(res).await["error"], blackbox_core::files::MISSING);
+    s.core.rescan();
+    wait_for("inbox to show the clip's file as missing", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "missing"
+    })
+    .await;
+    let res = json(
+        send(
+            &s,
+            post(
+                "/api/import",
+                serde_json::json!({ "paths": [inbox[0]["path"]] }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["queued"], 1);
+    wait_for("the file to be back", async || {
+        let d = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+        d["fileMissing"] == false
+    })
+    .await;
+    let detail = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+    let back = s.core.library.resolve(detail["filePath"].as_str().unwrap());
+    assert_eq!(std::fs::read(&back).unwrap(), original_bytes);
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    assert_eq!(clips.as_array().unwrap().len(), 1);
+
     let games = json(send(&s, get("/api/games")).await).await;
     assert_eq!(
         games,

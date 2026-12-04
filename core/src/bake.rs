@@ -98,6 +98,7 @@ pub(crate) async fn run(ctx: &JobCtx, clip_id: i64, mode: CutMode) -> Result<(),
     let info = jobs::export_info(core, clip_id)
         .map_err(|e| e.to_string())?
         .ok_or("the clip was removed")?;
+    crate::files::require_file(core, clip_id, &info.src)?;
     let (old_rel, old_hash): (String, String) = core
         .db(|c| {
             c.query_row(

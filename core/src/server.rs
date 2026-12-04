@@ -344,18 +344,20 @@ pub struct ClipSummary {
     cache_ready: bool,
     /// Why the playback files could not be built, until a retry works.
     prep_error: Option<String>,
+    /// The library file is gone.
+    file_missing: bool,
     people: Vec<String>,
     tags: Vec<String>,
 }
 
 /// How many columns `clip_columns` selects; extra columns follow it.
-const CLIP_COLUMNS: usize = 17;
+const CLIP_COLUMNS: usize = 18;
 
 fn clip_columns() -> String {
     format!(
         "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
         c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready,
-        {}, {}, c.prep_error",
+        {}, {}, c.prep_error, c.file_missing",
         organize::CLIP_PEOPLE_SQL,
         organize::CLIP_TAGS_SQL
     )
@@ -380,6 +382,7 @@ fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
         people: organize::parse_names(r.get(14)?),
         tags: organize::parse_names(r.get(15)?),
         prep_error: r.get(16)?,
+        file_missing: r.get(17)?,
     })
 }
 
@@ -460,6 +463,8 @@ async fn clip(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Json<ClipDetail>, ApiError> {
+    // Opening a clip is a good moment to notice its file went away.
+    crate::files::check_missing(&core, Some(id));
     let detail = core.db(|c| {
         let sql = format!(
             "select {}, c.notes, c.container, c.file_path from clip c
@@ -720,8 +725,10 @@ async fn presets(State(core): State<AppState>) -> ApiResult<Vec<Preset>> {
 }
 
 fn export_info(core: &Core, id: i64) -> Result<crate::export::ClipInfo, ApiError> {
-    jobs::export_info(core, id)?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))
+    let info = jobs::export_info(core, id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))?;
+    crate::files::require_file(core, id, &info.src).map_err(bad)?;
+    Ok(info)
 }
 
 fn check_settings(s: &crate::export::Settings) -> Result<(), ApiError> {
@@ -1056,7 +1063,10 @@ async fn import(
         let Some(entry) = listed.iter().find(|e| &e.path == path) else {
             return Err(bad(format!("not in the inbox: {path}")));
         };
-        if entry.status != inbox::Status::New && entry.status != inbox::Status::Error {
+        if !matches!(
+            entry.status,
+            inbox::Status::New | inbox::Status::Error | inbox::Status::Missing
+        ) {
             continue;
         }
         jobs::record_import(&core, &entry.path, &Ok(None), false);
