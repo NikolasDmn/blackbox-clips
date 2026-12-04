@@ -50,13 +50,25 @@
     current = id;
     top?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
+  let shuffle = $state(false);
   function step(d: number) {
+    if (shuffle && d > 0 && playable.length > 1) {
+      const others = playable.filter((c) => c.id !== current);
+      current = others[Math.floor(Math.random() * others.length)].id;
+      return;
+    }
     const next = playable[index + d];
     if (next) current = next.id;
   }
   function ended() {
     if (autoNext) step(1);
   }
+  function playAll() {
+    autoNext = true;
+    const first = shuffle ? playable[Math.floor(Math.random() * playable.length)] : playable[0];
+    if (first) play(first.id);
+  }
+  const pickOne = (kind: 'people' | 'tags', v: string) => (filter = { ...filter, [kind]: v === '' ? [] : [Number(v)] });
 
   const hide = (e: Event) => ((e.currentTarget as HTMLElement).style.visibility = 'hidden');
 </script>
@@ -71,14 +83,15 @@
           <button
             class="chip"
             class:on={filter.game === null && !filter.favourite}
-            onclick={() => (filter = { ...noFilter(), q: filter.q })}
+            onclick={() => (filter = { ...noFilter(), q: filter.q, people: filter.people, tags: filter.tags })}
           >
             All
           </button>
           <button
             class="chip"
             class:on={filter.favourite}
-            onclick={() => (filter = { ...noFilter(), q: filter.q, favourite: true })}
+            onclick={() =>
+              (filter = { ...noFilter(), q: filter.q, people: filter.people, tags: filter.tags, favourite: true })}
           >
             Favourites
           </button>
@@ -86,12 +99,35 @@
             <button
               class="chip"
               class:on={filter.game === g.id}
-              onclick={() => (filter = { ...noFilter(), q: filter.q, game: g.id })}
+              onclick={() =>
+                (filter = { ...noFilter(), q: filter.q, people: filter.people, tags: filter.tags, game: g.id })}
             >
               {g.name}
             </button>
           {/each}
         </div>
+        {#if store.people.length}
+          <select
+            aria-label="Person"
+            value={filter.people[0] ?? ''}
+            onchange={(e) => pickOne('people', e.currentTarget.value)}
+          >
+            <option value="">Anyone</option>
+            {#each store.people as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+          </select>
+        {/if}
+        {#if store.tags.length}
+          <select
+            aria-label="Tag"
+            value={filter.tags[0] ?? ''}
+            onchange={(e) => pickOne('tags', e.currentTarget.value)}
+          >
+            <option value="">Any tag</option>
+            {#each store.tags as t (t.id)}<option value={t.id}>#{t.name}</option>{/each}
+          </select>
+        {/if}
+        <button onclick={playAll} disabled={!playable.length}>Play all</button>
+        <label class="muted small"><input type="checkbox" bind:checked={shuffle} /> Shuffle</label>
         <input
           type="search"
           bind:value={search}
@@ -169,8 +205,17 @@
   }
   .toolbar {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 16px;
+    gap: 12px;
+  }
+  .toolbar select {
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    color: var(--text);
+    padding: 4px 6px;
+    font-size: 13px;
   }
   .chips {
     flex: 1;
