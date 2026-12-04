@@ -10,12 +10,17 @@
     durationMs,
     segments,
     color,
+    viewStartMs = 0,
+    viewMs = 0,
   }: {
     peaks: number[] | null;
     peaksPerSecond: number;
     durationMs: number;
     segments: Segment[];
     color: string;
+    /** The visible part of the clip when the timeline is zoomed. */
+    viewStartMs?: number;
+    viewMs?: number;
   } = $props();
 
   let canvas = $state<HTMLCanvasElement>();
@@ -38,16 +43,18 @@
       g.fillRect(0, mid - dpr / 2, c.width, dpr);
       return;
     }
-    const msPerPx = durationMs / c.width;
+    const span = viewMs > 0 ? viewMs : durationMs;
+    const msPerPx = span / c.width;
+    const msAt = (x: number) => viewStartMs + x * msPerPx;
     const keptAt = (ms: number) => segments.some((s) => ms >= s.startMs && ms < s.endMs);
     g.fillStyle = color;
     for (let x = 0; x < c.width; x++) {
-      const a = Math.floor(((x * msPerPx) / 1000) * peaksPerSecond);
-      const b = Math.max(a + 1, Math.floor((((x + 1) * msPerPx) / 1000) * peaksPerSecond));
+      const a = Math.floor((msAt(x) / 1000) * peaksPerSecond);
+      const b = Math.max(a + 1, Math.floor((msAt(x + 1) / 1000) * peaksPerSecond));
       let max = 0;
       for (let i = a; i < b && i < peaks.length; i++) max = Math.max(max, peaks[i]);
       const h = Math.max(dpr, (max / 255) * (c.height - 2 * dpr));
-      g.globalAlpha = keptAt((x + 0.5) * msPerPx) ? 0.9 : 0.18;
+      g.globalAlpha = keptAt(msAt(x + 0.5)) ? 0.9 : 0.18;
       g.fillRect(x, mid - h / 2, 1, h);
     }
   });

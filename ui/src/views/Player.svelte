@@ -1,7 +1,8 @@
 <script lang="ts">
   // Player and editor for one clip: proxy video as the clock, one lane per
   // audio track with live mute, solo and gain, and a segment bar for cuts.
-  // Cuts save as soon as they change. The mix is live until "Save mix".
+  // Cuts and the mix save as soon as they change; Undo steps back through
+  // both. Solo is for listening only and is never saved.
 
   import { onDestroy, onMount } from 'svelte';
   import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
@@ -17,6 +18,8 @@
   import * as seg from '../lib/segments';
   import PanelToggle from '../lib/PanelToggle.svelte';
   import { prefs } from '../lib/prefs.svelte';
+  import { History } from '../lib/history';
+  import * as tl from '../lib/timeline';
   import { store } from '../lib/store.svelte';
 
   let { id }: { id: number } = $props();
@@ -67,6 +70,7 @@
     // Exports read the saved cuts; make sure the latest ones are stored.
     clearTimeout(saveTimer);
     if (pendingSave) await pendingSave();
+    await flushMix();
     exporting = true;
   }
 
@@ -80,10 +84,7 @@
   async function openBake() {
     clearTimeout(saveTimer);
     if (pendingSave) await pendingSave();
-    if (mixDirty) {
-      notice = 'Save or revert the mix first; a bake uses the saved mix.';
-      return;
-    }
+    await flushMix();
     await loadBake();
   }
 
@@ -255,6 +256,7 @@
     cancelAnimationFrame(raf);
     clearTimeout(saveTimer);
     if (pendingSave) void pendingSave();
+    void flushMix();
     player?.destroy();
     player = null;
   });
@@ -289,16 +291,31 @@
   // ---- mix
 
   function setGain(i: number, v: number) {
+    checkpoint(`gain${i}`);
     gains[i] = v;
     player?.setGain(i, v);
+    queueMix();
   }
   function toggleMute(i: number) {
+    checkpoint('mute');
     muted[i] = !muted[i];
     player?.setMuted(i, muted[i]);
+    queueMix();
   }
   function toggleSolo(i: number) {
     solo[i] = !solo[i];
     player?.setSolo(i, solo[i]);
+  }
+
+  // The mix saves a moment after the last change, like cuts do.
+  let mixTimer: ReturnType<typeof setTimeout> | undefined;
+  function queueMix() {
+    clearTimeout(mixTimer);
+    mixTimer = setTimeout(() => void saveMix(), 400);
+  }
+  async function flushMix() {
+    clearTimeout(mixTimer);
+    if (mixDirty) await saveMix();
   }
 
   async function saveMix() {
@@ -307,31 +324,74 @@
     try {
       await api.setMix(clip.id, tracks);
       clip = { ...clip, tracks: clip.tracks.map((t, i) => ({ ...t, gain: gains[i], muted: muted[i] })) };
-      notice = 'Mix saved.';
     } catch (e) {
       notice = e instanceof Error ? e.message : String(e);
     }
   }
 
-  function revertMix() {
-    if (!clip) return;
-    clip.tracks.forEach((t, i) => {
-      setGain(i, t.gain);
-      muted[i] = t.muted;
-      player?.setMuted(i, t.muted);
+  function resetMix() {
+    checkpoint('reset-mix');
+    gains.forEach((_, i) => {
+      gains[i] = 1;
+      muted[i] = false;
+      player?.setGain(i, 1);
+      player?.setMuted(i, false);
     });
+    queueMix();
   }
+  const mixIsFlat = $derived(gains.every((g) => Math.abs(g - 1) < 0.001) && muted.every((m) => !m));
+
+  // ---- undo
+
+  interface Snapshot {
+    segments: seg.Segment[];
+    gains: number[];
+    muted: boolean[];
+  }
+  const history = new History<Snapshot>();
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+  const snapshot = (): Snapshot => ({
+    segments: segments.map((x) => ({ ...x })),
+    gains: [...gains],
+    muted: [...muted],
+  });
+  function checkpoint(group: string) {
+    history.record(snapshot(), group);
+    canUndo = history.canUndo;
+    canRedo = history.canRedo;
+  }
+  function restore(snap: Snapshot | null) {
+    canUndo = history.canUndo;
+    canRedo = history.canRedo;
+    if (!snap) return;
+    setSegments(
+      snap.segments.map((x) => ({ ...x })),
+      '',
+      false,
+    );
+    snap.gains.forEach((g, i) => {
+      gains[i] = g;
+      muted[i] = snap.muted[i];
+      player?.setGain(i, g);
+      player?.setMuted(i, snap.muted[i]);
+    });
+    queueMix();
+  }
+  const undo = () => restore(history.undo(snapshot()));
+  const redo = () => restore(history.redo(snapshot()));
 
   // ---- cuts
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingSave: (() => Promise<void>) | null = null;
 
-  function setSegments(next: seg.Segment[] | null, why = '') {
+  function setSegments(next: seg.Segment[] | null, why = '', record = true) {
     if (!next) {
       if (why) notice = why;
       return;
     }
+    if (record) checkpoint('cut');
     segments = next;
     notice = '';
     selected = Math.min(selected, next.length - 1);
@@ -394,6 +454,7 @@
     const el = bar;
     if (!el) return;
     selected = i;
+    checkpoint('drag');
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
     const move = (ev: PointerEvent) => {
@@ -404,7 +465,7 @@
     const up = () => {
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
-      setSegments(segments);
+      setSegments(segments, '', false);
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
@@ -416,6 +477,14 @@
     if (exporting || bake || deleting) return;
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, select, [contenteditable]')) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) undo();
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) redo();
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === ' ') {
       e.preventDefault();
@@ -436,8 +505,6 @@
       if (i < gains.length) toggleMute(i);
     } else if (e.key === 'e' || e.key === 'E') {
       void openExport();
-    } else if (e.key === 'Escape') {
-      window.location.hash = '#/';
     }
   }
 </script>
@@ -501,6 +568,8 @@
         >
           Later ›
         </button>
+        <button onclick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">Undo</button>
+        <button onclick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)">Redo</button>
         {#if cut}<button class="link" onclick={resetCuts}>Reset cuts</button>{/if}
         <label class="check muted small"><input type="checkbox" bind:checked={preview} /> Skip cut parts</label>
         <span class="muted small notice" title={notice}>{notice}</span>
@@ -519,8 +588,9 @@
       <section class="panel tracks">
         <span class="title">Tracks</span>
         <span class="mix-actions">
-          <button onclick={revertMix} disabled={!mixDirty}>Revert mix</button>
-          <button onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+          <button onclick={resetMix} disabled={mixIsFlat} title="Every track at 100 percent and unmuted">
+            Reset mix
+          </button>
         </span>
         <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px">
           {#each clip?.tracks ?? [] as t, i (t.idx)}
