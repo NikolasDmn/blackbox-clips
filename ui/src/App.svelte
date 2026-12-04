@@ -9,6 +9,7 @@
   import Trash from './views/Trash.svelte';
   import { store } from './lib/store.svelte';
   import ImportFiles from './lib/ImportFiles.svelte';
+  import UpdateNotice from './lib/UpdateNotice.svelte';
   import { applyScale, prefs, SCALES } from './lib/prefs.svelte';
 
   $effect(() => {
@@ -141,6 +142,9 @@
 {/if}
 {#if store.dropped.length}
   <ImportFiles />
+{/if}
+{#if current !== 'spike'}
+  <UpdateNotice />
 {/if}
 
 <style>

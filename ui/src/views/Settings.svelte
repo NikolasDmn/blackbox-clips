@@ -16,6 +16,7 @@
     ['encoding', 'Encoding'],
     ['tools', 'ffmpeg'],
     ['startup', 'Startup'],
+    ['updates', 'Updates'],
     ['about', 'About'],
   ] as const;
 
@@ -342,6 +343,51 @@
             </p>
           {:else}
             <p class="muted small">Starting at sign-in is available in the desktop app.</p>
+          {/if}
+        </section>
+
+        <section class="panel" id="updates">
+          <span class="title">Updates</span>
+          {#if store.update?.supported}
+            {@const u = store.update}
+            <label class="row">
+              <input type="checkbox" bind:checked={draft.checkUpdates} />
+              Check for a newer version when Blackbox Clips starts
+            </label>
+            <p class="muted small">
+              The check only reads which version is newest on the project's GitHub releases page. Nothing is downloaded
+              or installed until you press Update.
+            </p>
+            <div class="row">
+              <span class="small">
+                {#if u.status === 'checking'}
+                  Checking…
+                {:else if u.status === 'upToDate'}
+                  You have the newest version, <span class="mono">{u.current}</span>.
+                {:else if u.status === 'available'}
+                  <span class="mono">{u.version}</span> is available. You have <span class="mono">{u.current}</span>.
+                {:else if u.status === 'downloading'}
+                  Downloading <span class="mono">{u.version}</span>… {Math.round((u.progress ?? 0) * 100)}%
+                {:else if u.status === 'error'}
+                  <span class="warn">{u.error}</span>
+                {:else}
+                  Version <span class="mono">{u.current}</span>.
+                {/if}
+              </span>
+              <div class="grow"></div>
+              {#if u.status === 'available'}
+                <button class="primary" onclick={() => api.installUpdate().catch(() => {})}>Update and restart</button>
+              {:else}
+                <button
+                  disabled={u.status === 'checking' || u.status === 'downloading'}
+                  onclick={() => api.checkUpdate().catch(() => {})}
+                >
+                  Check now
+                </button>
+              {/if}
+            </div>
+          {:else}
+            <p class="muted small">The Windows app can update itself. Elsewhere, install the new version by hand.</p>
           {/if}
         </section>
 

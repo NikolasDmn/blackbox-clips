@@ -16,6 +16,7 @@ import {
   type Person,
   type Source,
   type Tag,
+  type UpdateInfo,
 } from './api';
 
 // The library view (game, people, tags, favourites, sort) is remembered on
@@ -61,6 +62,7 @@ class Store {
   people = $state<Person[]>([]);
   tags = $state<Tag[]>([]);
   settings = $state<AppSettings | null>(null);
+  update = $state<UpdateInfo | null>(null);
   error = $state('');
 
   filter = $state<ClipFilter>(savedView.filter);
@@ -116,7 +118,7 @@ class Store {
     void this.refreshAll();
     this.stop = subscribe((e) => {
       if (e === 'all') {
-        for (const k of ['jobs', 'inbox', 'library', 'settings']) this.pending.add(k);
+        for (const k of ['jobs', 'inbox', 'library', 'settings', 'update']) this.pending.add(k);
       } else {
         this.pending.add(e);
       }
@@ -135,10 +137,23 @@ class Store {
     if (p.has('inbox')) void this.refreshInbox();
     if (p.has('jobs')) void this.refreshJobs();
     if (p.has('settings')) void this.refreshSettings();
+    if (p.has('update')) void this.refreshUpdate();
+  }
+
+  refreshUpdate(): Promise<void> {
+    return this.guard(async () => {
+      this.update = await api.update();
+    });
   }
 
   async refreshAll(): Promise<void> {
-    await Promise.all([this.refreshLibrary(), this.refreshInbox(), this.refreshJobs(), this.refreshSettings()]);
+    await Promise.all([
+      this.refreshLibrary(),
+      this.refreshInbox(),
+      this.refreshJobs(),
+      this.refreshSettings(),
+      this.refreshUpdate(),
+    ]);
   }
 
   refreshSettings(): Promise<void> {
