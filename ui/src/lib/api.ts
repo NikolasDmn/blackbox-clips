@@ -61,6 +61,11 @@ export function cacheUrl(clipId: number, file: string): string {
   return withToken(`/media/cache/${clipId}/${encodeURIComponent(file)}`);
 }
 
+/** An inbox file, played as is for a preview. */
+export function inboxUrl(path: string): string {
+  return withToken(`/media/inbox?path=${encodeURIComponent(path)}`);
+}
+
 export class ApiError extends Error {}
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -394,6 +399,9 @@ export const api = {
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
   setIgnored: (paths: string[], ignored: boolean) =>
     request<{ changed: number }>('POST', '/api/inbox/ignore', { paths, ignored }),
+  /** Desktop app: import files on this computer by path, with no upload. */
+  importLocal: (paths: string[], game: string) =>
+    request<{ queued: number }>('POST', '/api/import/local', { paths, game }),
   importPaths: (paths: string[], deleteOriginals = false, game?: string) =>
     request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals, game }),
   renameGame: (id: number, name: string) =>
