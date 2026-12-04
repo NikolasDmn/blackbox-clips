@@ -17,7 +17,7 @@ Full spec: `docs/design/design-doc.md`. UI mockups: `docs/design/ui/` (design-ca
 - Library originals are read-only. Edits are metadata (segments, per-track gain and mute) until an export or a bake runs.
 - Only two actions may delete or rewrite a user file: deleting an original after a verified import, and baking edits in Save storage mode. Both need a confirmation that states what is lost. Verify copy by size and hash before deleting anything.
 - Build ffmpeg commands from the typed `ExportPlan` struct. Never concatenate user input into a shell string. Run ffmpeg as a child process with `-progress pipe:1`; cancel kills the process and deletes the partial file.
-- No accounts, telemetry, network calls, auto-update pings or ads. If a dependency phones home, replace it.
+- No accounts, telemetry, network calls or ads. If a dependency phones home, replace it. The one exception is the updater (M5.5): the Windows app reads `latest.json` from GitHub Releases once at start, which can be turned off, and downloads only when the user presses Update.
 - Numbered DB migrations from day one.
 
 ## Working style
