@@ -163,6 +163,10 @@
       muted = detail.tracks.map((t) => t.muted);
       solo = detail.tracks.map(() => false);
       levels = detail.tracks.map(() => 0);
+      if (store.exportOnOpen) {
+        store.exportOnOpen = false;
+        if (!detail.fileMissing) void openExport();
+      }
       if (!detail.cacheReady) {
         // The details effect below loads the media once the cache is ready.
         waitingForCache = true;

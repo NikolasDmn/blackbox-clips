@@ -3,6 +3,7 @@
   import { bytes, channels, codec, date, duration, explainError } from '../lib/format';
   import BulkBar from '../lib/BulkBar.svelte';
   import ClipEditor from '../lib/ClipEditor.svelte';
+  import ContextMenu, { type MenuItem } from '../lib/ContextMenu.svelte';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import PanelToggle from '../lib/PanelToggle.svelte';
@@ -10,7 +11,7 @@
   import { store } from '../lib/store.svelte';
 
   let detail = $state<ClipDetail | null>(null);
-  let removing = $state<ClipDetail | null>(null);
+  let removing = $state<{ id: number; name: string } | null>(null);
   let removeError = $state('');
 
   async function remove() {
@@ -77,6 +78,40 @@
       () => (detail = null),
     );
   });
+
+  // Right-click on a card: the everyday actions for that clip.
+  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  function clipMenu(e: MouseEvent, c: (typeof store.clips)[number]) {
+    e.preventDefault();
+    if (!picked.has(c.id)) {
+      picked = new Set();
+      store.selected = c.id;
+    }
+    const items: MenuItem[] = [
+      { label: 'Open', onclick: () => store.openClip(c.id), disabled: !c.cacheReady },
+      {
+        label: c.favourite ? 'Remove from favourites' : 'Add to favourites',
+        onclick: () => void api.updateClip(c.id, { favourite: !c.favourite }),
+      },
+      {
+        label: 'Export…',
+        onclick: () => store.openClip(c.id, { export: true }),
+        disabled: !c.cacheReady || c.fileMissing,
+      },
+    ];
+    if (store.library?.canReveal)
+      items.push({
+        label: 'Show in folder',
+        onclick: () => void api.reveal({ target: 'clip', id: c.id }),
+        disabled: c.fileMissing,
+      });
+    items.push({
+      label: 'Remove from library…',
+      onclick: () => ((removing = { id: c.id, name: c.name }), (removeError = '')),
+      danger: true,
+    });
+    menu = { x: e.clientX, y: e.clientY, items };
+  }
 
   // Several clips can be picked with Ctrl or Shift for bulk actions. A plain
   // click picks one and shows it in Details.
@@ -259,6 +294,7 @@
               class:selected={store.selected === c.id || picked.has(c.id)}
               onclick={(e) => pick(e, c.id)}
               ondblclick={() => store.openClip(c.id)}
+              oncontextmenu={(e) => clipMenu(e, c)}
               onkeydown={(e) => e.key === 'Enter' && store.openClip(c.id)}
               aria-pressed={store.selected === c.id || picked.has(c.id)}
             >
@@ -357,6 +393,10 @@
     <span>{bytes(store.library?.sizeBytes ?? 0)}</span>
   </footer>
 </div>
+
+{#if menu}
+  <ContextMenu x={menu.x} y={menu.y} items={menu.items} onclose={() => (menu = null)} />
+{/if}
 
 {#if removing}
   {@const r = removing}

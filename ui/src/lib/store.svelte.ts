@@ -72,8 +72,12 @@ class Store {
   /** Files dropped on the window or picked, waiting for the import dialog. */
   dropped = $state<File[]>([]);
 
-  openClip(id: number): void {
+  /** Open the export dialog once the player has the clip. */
+  exportOnOpen = false;
+
+  openClip(id: number, opts: { export?: boolean } = {}): void {
     this.openRequestedAt = performance.now();
+    this.exportOnOpen = opts.export === true;
     window.location.hash = `#/clip/${id}`;
   }
 
