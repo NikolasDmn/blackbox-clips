@@ -682,3 +682,21 @@ mod tests {
         assert!(is_stable(&f(now - 3_000), now));
     }
 }
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::in_use;
+
+    #[test]
+    fn in_use_while_a_recorder_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("recording.mp4");
+        let writer = std::fs::File::create(&path).unwrap();
+        assert!(in_use(&path));
+        drop(writer);
+        assert!(!in_use(&path));
+        // Someone only reading it doesn't count.
+        let _reader = std::fs::File::open(&path).unwrap();
+        assert!(!in_use(&path));
+    }
+}
