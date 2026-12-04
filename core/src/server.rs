@@ -102,6 +102,7 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/sources/{id}", delete(remove_source))
         .route("/api/inbox", get(inbox_list))
         .route("/api/inbox/rescan", post(rescan))
+        .route("/api/inbox/ignore", post(ignore_files))
         .route("/api/import", post(import))
         .route(
             "/api/import/file",
@@ -336,6 +337,9 @@ pub struct ClipSummary {
     tags: Vec<String>,
 }
 
+/// How many columns `clip_columns` selects; extra columns follow it.
+const CLIP_COLUMNS: usize = 17;
+
 fn clip_columns() -> String {
     format!(
         "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
@@ -452,7 +456,7 @@ async fn clip(
             clip_columns()
         );
         let Some((summary, notes, container, file_path)) = c
-            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(16)?, r.get::<_, Option<String>>(17)?, r.get::<_, String>(18)?)))
+            .query_row(&sql, [id], |r| Ok((clip_row(r)?, r.get::<_, Option<String>>(CLIP_COLUMNS)?, r.get::<_, Option<String>>(CLIP_COLUMNS + 1)?, r.get::<_, String>(CLIP_COLUMNS + 2)?)))
             .optional()?
         else {
             return Ok(None);
@@ -894,6 +898,21 @@ async fn inbox_list(State(core): State<AppState>) -> Json<Vec<inbox::InboxEntry>
 async fn rescan(State(core): State<AppState>) -> Json<serde_json::Value> {
     core.rescan.notify_one();
     Json(serde_json::json!({ "ok": true }))
+}
+
+#[derive(Deserialize)]
+struct IgnoreRequest {
+    paths: Vec<String>,
+    /// False shows the files again.
+    ignored: bool,
+}
+
+async fn ignore_files(
+    State(core): State<AppState>,
+    Json(req): Json<IgnoreRequest>,
+) -> ApiResult<serde_json::Value> {
+    let n = inbox::set_ignored(&core, &req.paths, req.ignored)?;
+    Ok(Json(serde_json::json!({ "changed": n })))
 }
 
 #[derive(Deserialize)]

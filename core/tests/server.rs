@@ -381,6 +381,35 @@ async fn imports_a_clip_end_to_end() {
         games,
         serde_json::json!([{ "id": 1, "name": "Valorant", "count": 1 }])
     );
+
+    // Removing the clip does not bring the original back as new.
+    let res = send(&s, request("DELETE", "/api/clips/1", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    s.core.rescan();
+    wait_for("inbox to show the original as ignored", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "ignored"
+    })
+    .await;
+    // Until the user asks for it again.
+    let path = inbox[0]["path"].clone();
+    let res = json(
+        send(
+            &s,
+            post(
+                "/api/inbox/ignore",
+                serde_json::json!({ "paths": [path], "ignored": false }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["changed"], 1);
+    wait_for("inbox to show the original as new", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "new"
+    })
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

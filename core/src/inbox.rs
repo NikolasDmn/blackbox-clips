@@ -31,6 +31,8 @@ pub enum Status {
     New,
     Importing,
     Imported,
+    /// Removed from the library, or ignored by the user.
+    Ignored,
     Error,
 }
 
@@ -215,6 +217,9 @@ fn publish(core: &Core, found: &[Found], now_ms: i64) {
                         hash: Some(hash), ..
                     }) if core.clip_with_hash(&hash).is_some() => (Status::Imported, None),
                     Some(Cached {
+                        hash: Some(hash), ..
+                    }) if core.is_dismissed(&hash) => (Status::Ignored, None),
+                    Some(Cached {
                         import_error: Some(err),
                         ..
                     }) => (Status::Error, Some(err)),
@@ -238,6 +243,34 @@ fn publish(core: &Core, found: &[Found], now_ms: i64) {
         .collect();
     *core.inbox.write().unwrap() = entries;
     core.emit(Event::Inbox);
+}
+
+/// Hide inbox files from now on, or show them again. Only listed files with
+/// a known hash count. Returns how many changed.
+pub fn set_ignored(core: &Core, paths: &[String], ignored: bool) -> rusqlite::Result<usize> {
+    let mut n = 0;
+    for path in paths {
+        let row: Option<(String, String)> = core.db(|c| {
+            c.query_row(
+                "select hash, path from inbox_file where path = ?1 and hash is not null",
+                [path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+        })?;
+        let Some((hash, path)) = row else { continue };
+        let name = Path::new(&path)
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or(path);
+        n += if ignored {
+            core.dismiss(&hash, &name)?
+        } else {
+            core.db(|c| c.execute("delete from dismissed where hash = ?1", [&hash]))?
+        };
+    }
+    core.rescan();
+    Ok(n)
 }
 
 pub fn entries(core: &Core) -> Vec<InboxEntry> {

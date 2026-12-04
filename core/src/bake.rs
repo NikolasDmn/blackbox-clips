@@ -254,6 +254,26 @@ pub fn delete_clip(core: &Core, clip_id: i64) -> Result<Option<PathBuf>, String>
     if busy > 0 {
         return Err("this clip has jobs running; wait for them or cancel them first".into());
     }
+    // Keep it from coming back as new in the inbox.
+    let hashes: Vec<(Option<String>, String)> = core
+        .db(|c| {
+            c.query_row(
+                "select content_hash, original_hash, name from clip where id = ?1",
+                [clip_id],
+                |r| {
+                    Ok(vec![
+                        (r.get::<_, Option<String>>(0)?, r.get::<_, String>(2)?),
+                        (r.get::<_, Option<String>>(1)?, r.get::<_, String>(2)?),
+                    ])
+                },
+            )
+        })
+        .map_err(|e| e.to_string())?;
+    for (hash, name) in hashes {
+        if let Some(h) = hash {
+            core.dismiss(&h, &name).map_err(|e| e.to_string())?;
+        }
+    }
     let file = core.library.resolve(&rel);
     let moved = if file.exists() {
         Some(to_trash(core, "clips", &file).map_err(|e| e.to_string())?)

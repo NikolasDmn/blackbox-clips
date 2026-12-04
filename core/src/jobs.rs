@@ -560,6 +560,8 @@ async fn import(
                 return Ok(None);
             }
             let clip_id = tx.last_insert_rowid();
+            // Importing on purpose undoes an earlier remove or ignore.
+            tx.execute("delete from dismissed where hash = ?1", [&copied.hash])?;
             for a in &info.audio {
                 tx.execute(
                     "insert into audio_track (clip_id, idx, label, codec, channels) values (?1, ?2, ?3, ?4, ?5)",

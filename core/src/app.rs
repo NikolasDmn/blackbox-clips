@@ -154,6 +154,30 @@ impl Core {
         })
     }
 
+    /// Content the user removed or ignored; the inbox hides it.
+    pub fn is_dismissed(&self, hash: &str) -> bool {
+        self.db(|c| {
+            c.query_row(
+                "select 1 from dismissed where hash = ?1",
+                [hash],
+                |_| Ok(()),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .is_some()
+    }
+
+    pub fn dismiss(&self, hash: &str, name: &str) -> rusqlite::Result<usize> {
+        self.db(|c| {
+            c.execute(
+                "insert or ignore into dismissed (hash, name, dismissed_at) values (?1, ?2, ?3)",
+                params![hash, name, now()],
+            )
+        })
+    }
+
     pub fn clip_with_hash(&self, hash: &str) -> Option<i64> {
         self.db(|c| {
             c.query_row(
