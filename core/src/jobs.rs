@@ -126,7 +126,10 @@ pub fn list(core: &Core) -> Vec<JobView> {
                where state in ('queued', 'running')
                union all
                select * from (select id, payload, state, progress, error, updated_at from job
-                 where state not in ('queued', 'running') order by updated_at desc limit 20)
+                 where state = 'failed' order by updated_at desc limit 100)
+               union all
+               select * from (select id, payload, state, progress, error, updated_at from job
+                 where state in ('done', 'cancelled') order by updated_at desc limit 20)
              ) order by id desc",
         )?
         .query_map([], |r| {
@@ -224,6 +227,32 @@ pub fn active_count(core: &Core) -> usize {
     .unwrap_or(0)
 }
 
+/// Remove finished, failed and cancelled jobs from the list.
+pub fn clear_finished(core: &Core) -> usize {
+    let n = core
+        .db(|c| {
+            c.execute(
+                "delete from job where state in ('done', 'failed', 'cancelled')",
+                [],
+            )
+        })
+        .unwrap_or(0);
+    core.emit(Event::Jobs);
+    n
+}
+
+/// Cancel every queued and running job.
+pub fn cancel_all(core: &Core) -> usize {
+    let ids: Vec<i64> = core
+        .db(|c| {
+            c.prepare("select id from job where state in ('queued', 'running')")?
+                .query_map([], |r| r.get(0))?
+                .collect()
+        })
+        .unwrap_or_default();
+    ids.iter().filter(|&&id| cancel(core, id)).count()
+}
+
 /// Cancel a queued job, or ask a running one to stop.
 pub fn cancel(core: &Core, id: i64) -> bool {
     let state: Option<String> = core
@@ -297,7 +326,10 @@ fn finish(core: &Core, id: i64, result: Result<(), String>) {
     let (state, error) = match result {
         Ok(()) => ("done", None),
         Err(_) if was_cancelled => ("cancelled", None),
-        Err(e) => ("failed", Some(e)),
+        Err(e) => {
+            core.log(&format!("job {id} failed: {e}"));
+            ("failed", Some(e))
+        }
     };
     let _ = core.db(|c| {
         c.execute(

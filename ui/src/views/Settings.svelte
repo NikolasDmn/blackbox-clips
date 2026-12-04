@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type AppSettings } from '../lib/api';
+  import { api, type About, type AppSettings } from '../lib/api';
   import Confirm from '../lib/Confirm.svelte';
   import { bytes } from '../lib/format';
   import Header from '../lib/Header.svelte';
@@ -66,7 +66,63 @@
     }
   }
 
+  let about = $state<About | null>(null);
+  async function browseFfmpeg() {
+    try {
+      const { path } = await api.pickFolder('Choose the folder with ffmpeg and ffprobe');
+      if (path) ffmpegText = path;
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+    }
+  }
+  const reveal = (target: 'data' | 'logs') =>
+    api.reveal({ target }).catch((e) => (error = e instanceof Error ? e.message : String(e)));
+
+  // Leaving with unsaved changes asks first. Links are caught before they
+  // change the page; the choice then follows the link or stays.
+  let leaving = $state<string | null>(null);
+  function guardLinks(e: MouseEvent) {
+    if (!dirty) return;
+    const a = (e.target as HTMLElement).closest('a[href^="#"]');
+    const href = a?.getAttribute('href');
+    if (!href || href === '#/settings') return;
+    e.preventDefault();
+    e.stopPropagation();
+    leaving = href;
+  }
+  async function leave(saveFirst: boolean) {
+    const to = leaving;
+    leaving = null;
+    if (saveFirst) {
+      await save();
+      if (error) return;
+    } else revert();
+    if (to) window.location.hash = to;
+  }
+
+  // The section in view is marked in the list on the left.
+  let shown = $state<string>('library');
+  let content = $state<HTMLElement>();
+  function onScroll() {
+    if (!content) return;
+    const top = content.getBoundingClientRect().top;
+    let current = SECTIONS[0][0] as string;
+    for (const [id] of SECTIONS) {
+      const el = document.getElementById(id);
+      if (el && el.getBoundingClientRect().top - top < 80) current = id;
+    }
+    // At the very bottom the last sections can't reach the top, so mark the last one.
+    if (content.scrollTop + content.clientHeight >= content.scrollHeight - 4) {
+      current = SECTIONS[SECTIONS.length - 1][0];
+    }
+    shown = current;
+  }
+
   onMount(async () => {
+    api.about().then(
+      (a) => (about = a),
+      () => {},
+    );
     try {
       const s = await api.settings();
       saved = s;
@@ -115,14 +171,18 @@
     <nav aria-label="Settings sections">
       <h1>Settings</h1>
       {#each SECTIONS as [id, label] (id)}
-        <a href="#/settings" onclick={(e) => (e.preventDefault(), document.getElementById(id)?.scrollIntoView())}>
+        <a
+          href="#/settings"
+          class:on={shown === id}
+          onclick={(e) => (e.preventDefault(), document.getElementById(id)?.scrollIntoView())}
+        >
           {label}
         </a>
       {/each}
     </nav>
 
     {#if draft}
-      <div class="content">
+      <div class="content" bind:this={content} onscroll={onScroll}>
         <section class="panel" id="library">
           <span class="title">Library</span>
           {#if store.library}
@@ -260,6 +320,7 @@
               placeholder="Bundled copy"
               aria-label="ffmpeg folder"
             />
+            {#if store.library?.canPickFolders}<button onclick={browseFfmpeg}>Browse…</button>{/if}
           </label>
           <p class="muted small">
             Leave empty to use the ffmpeg that ships with the app. A folder must hold both ffmpeg and ffprobe. Applies
@@ -287,9 +348,54 @@
         <section class="panel" id="about">
           <span class="title">About</span>
           <p class="small">Blackbox Clips keeps everything on this computer. It has no accounts, ads or tracking.</p>
+          {#if about}
+            <p class="small">Version <span class="mono">{about.version}</span></p>
+            <p class="small muted" title={about.ffmpegPath}><span class="mono">{about.ffmpeg}</span></p>
+            <p class="small muted">App data: <span class="mono">{about.dataDir}</span></p>
+            {#if store.library?.canReveal}
+              <div class="row">
+                <button onclick={() => reveal('data')}>Open data folder</button>
+                <button onclick={() => reveal('logs')}>Open logs</button>
+              </div>
+            {:else}
+              <p class="small muted">Logs: <span class="mono">{about.logsDir}</span></p>
+            {/if}
+          {/if}
           {#if store.library}
             <p class="small muted">Library: <span class="mono">{store.library.root}</span></p>
           {/if}
+          <details class="small">
+            <summary>Keyboard shortcuts</summary>
+            <p class="muted">Everything also works with the mouse. These are extras.</p>
+            <dl class="keys">
+              <dt>Ctrl F</dt>
+              <dd>Search the library</dd>
+              <dt>Ctrl A</dt>
+              <dd>Pick every clip in the grid</dd>
+              <dt>Delete</dt>
+              <dd>Remove the picked clips (library) or the selected segment (player)</dd>
+              <dt>Space</dt>
+              <dd>Play or pause</dd>
+              <dt>← →</dt>
+              <dd>Back or forward 1 s, 5 s with Shift</dd>
+              <dt>, .</dt>
+              <dd>One frame back or forward</dd>
+              <dt>S</dt>
+              <dd>Split at the playhead</dd>
+              <dt>1 to 9</dt>
+              <dd>Mute or unmute a track</dd>
+              <dt>E</dt>
+              <dd>Export</dd>
+              <dt>F</dt>
+              <dd>Full view</dd>
+              <dt>Ctrl Z, Ctrl Y</dt>
+              <dd>Undo, redo</dd>
+              <dt>Ctrl + − 0</dt>
+              <dd>Interface size</dd>
+              <dt>Escape</dt>
+              <dd>Close the top dialog or panel</dd>
+            </dl>
+          </details>
         </section>
       </div>
     {:else if error}
@@ -305,6 +411,20 @@
     <button class="primary" onclick={save} disabled={!dirty || busy}>Save changes</button>
   </div>
 </div>
+
+<svelte:window onclickcapture={guardLinks} />
+
+{#if leaving}
+  <Confirm
+    title="Unsaved changes"
+    action="Save and leave"
+    onconfirm={() => leave(true)}
+    oncancel={() => (leaving = null)}
+  >
+    <p>Some settings are changed but not saved.</p>
+    <p><button class="link" onclick={() => leave(false)}>Leave without saving</button></p>
+  </Confirm>
+{/if}
 
 {#if confirmLocation === 'move' && store.library}
   <Confirm
@@ -337,6 +457,30 @@
 {/if}
 
 <style>
+  nav a.on {
+    color: var(--text);
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 14px;
+    margin: 8px 0 0;
+  }
+  .keys dt {
+    font-family: var(--mono, 'JetBrains Mono', monospace);
+    color: var(--text);
+  }
+  .keys dd {
+    margin: 0;
+    color: var(--muted);
+  }
+  .link {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--muted);
+    text-decoration: underline;
+  }
   .app {
     height: 100%;
     display: flex;

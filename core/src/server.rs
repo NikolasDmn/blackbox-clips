@@ -129,6 +129,9 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/restart", post(restart))
         .route("/api/pick-folder", post(pick_folder))
         .route("/api/jobs", get(job_list))
+        .route("/api/jobs/clear", post(jobs_clear))
+        .route("/api/jobs/cancel-all", post(jobs_cancel_all))
+        .route("/api/about", get(about))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
         .route("/api/jobs/{id}/retry", post(retry_job))
         .route("/api/clips/{id}/prepare", post(retry_prep))
@@ -1329,6 +1332,47 @@ async fn job_list(State(core): State<AppState>) -> Json<Vec<jobs::JobView>> {
     Json(jobs::list(&core))
 }
 
+async fn jobs_clear(State(core): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "cleared": jobs::clear_finished(&core) }))
+}
+
+async fn jobs_cancel_all(State(core): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "cancelled": jobs::cancel_all(&core) }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct About {
+    version: &'static str,
+    /// First line of `ffmpeg -version`, or why it could not run.
+    ffmpeg: String,
+    ffmpeg_path: String,
+    data_dir: String,
+    logs_dir: String,
+}
+
+async fn about(State(core): State<AppState>) -> Json<About> {
+    let run = crate::media::command(&core.tools.ffmpeg)
+        .arg("-version")
+        .output();
+    let ffmpeg = match tokio::time::timeout(std::time::Duration::from_secs(5), run).await {
+        Ok(Ok(out)) => String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .next()
+            .unwrap_or("unknown version")
+            .to_string(),
+        Ok(Err(e)) => format!("not found: {e}"),
+        Err(_) => "did not answer".into(),
+    };
+    Json(About {
+        version: env!("CARGO_PKG_VERSION"),
+        ffmpeg,
+        ffmpeg_path: core.tools.ffmpeg.to_string_lossy().into_owned(),
+        data_dir: core.library.data.to_string_lossy().into_owned(),
+        logs_dir: core.library.logs_dir().to_string_lossy().into_owned(),
+    })
+}
+
 async fn cancel_job(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
@@ -1379,10 +1423,17 @@ async fn events(
 #[derive(Deserialize)]
 #[serde(tag = "target", rename_all = "camelCase")]
 enum FileTarget {
-    Clip { id: i64 },
-    Export { id: i64 },
+    Clip {
+        id: i64,
+    },
+    Export {
+        id: i64,
+    },
     Exports,
     Library,
+    /// The app's data folder: database, playback cache, logs.
+    Data,
+    Logs,
 }
 
 fn target_path(core: &Core, t: &FileTarget) -> Result<(PathBuf, bool), ApiError> {
@@ -1408,6 +1459,12 @@ fn target_path(core: &Core, t: &FileTarget) -> Result<(PathBuf, bool), ApiError>
         }
         FileTarget::Exports => (core.library.exports_dir(), false),
         FileTarget::Library => (core.library.root.clone(), false),
+        FileTarget::Data => (core.library.data.clone(), false),
+        FileTarget::Logs => {
+            let dir = core.library.logs_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            (dir, false)
+        }
     };
     if (is_file && !path.is_file()) || (!is_file && !path.is_dir()) {
         return Err(missing());
