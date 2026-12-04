@@ -17,7 +17,7 @@ use serde::Serialize;
 use crate::app::{Core, Event};
 
 pub const UNSORTED: &str = "Unsorted";
-const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "ts"];
+pub const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "ts"];
 /// A file counts as finished when it has not been modified for this long.
 const STABLE_AFTER: Duration = Duration::from_secs(3);
 
