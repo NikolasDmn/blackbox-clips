@@ -7,7 +7,7 @@
   import { onDestroy, onMount, untrack } from 'svelte';
   import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
   import Confirm from '../lib/Confirm.svelte';
-  import { bytes, explainError } from '../lib/format';
+  import { bytes, explainError, removeNote } from '../lib/format';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import ExportDialog from '../lib/ExportDialog.svelte';
   import { trackColor } from '../lib/colors';
@@ -1041,10 +1041,8 @@
     onconfirm={runDelete}
     oncancel={() => (deleting = false)}
   >
-    <p>
-      “{clip.name}” leaves the library with its people, tags, cuts and mix. Exports already made are not touched.
-    </p>
-    <p>The library file moves to the library's trash folder, where you can still get it back.</p>
+    <p>“{clip.name}” leaves the library.</p>
+    <p>{removeNote(1)}</p>
   </Confirm>
 {/if}
 
