@@ -369,6 +369,7 @@ export const api = {
   deletePerson: (id: number) => request<unknown>('DELETE', `/api/people/${id}`),
   mergePerson: (id: number, into: number) => request<Person>('POST', `/api/people/${id}/merge`, { into }),
   tags: () => getJson<Tag[]>('/api/tags'),
+  createTag: (name: string) => request<Tag>('POST', '/api/tags', { name }),
   renameTag: (id: number, name: string) => request<Tag>('PATCH', `/api/tags/${id}`, { name }),
   deleteTag: (id: number) => request<unknown>('DELETE', `/api/tags/${id}`),
   mergeTag: (id: number, into: number) => request<Tag>('POST', `/api/tags/${id}/merge`, { into }),
