@@ -225,6 +225,7 @@
     raf = requestAnimationFrame(tick);
     if (!video || !player) return;
     nowMs = video.currentTime * 1000;
+    if (zoomed && !video.paused) view = tl.follow(view, nowMs, durationMs);
     if (!durationMs && Number.isFinite(video.duration)) durationMs = video.duration * 1000;
     levels = player.levels();
     if (preview && !video.paused && !video.seeking && segments.length) {
@@ -431,11 +432,37 @@
   // ---- timeline geometry
 
   let bar = $state<HTMLElement>();
-  const pct = (ms: number) => (durationMs > 0 ? (ms / durationMs) * 100 : 0);
+  // The visible part of the clip. Zoomed out it is the whole clip.
+  let view = $state<tl.View>({ startMs: 0, spanMs: 0 });
+  const viewSpan = $derived(view.spanMs > 0 ? view.spanMs : durationMs);
+  const zoomed = $derived(view.spanMs > 0 && view.spanMs < durationMs);
+  const pct = (ms: number) => (viewSpan > 0 ? ((ms - view.startMs) / viewSpan) * 100 : 0);
+  const pctLen = (ms: number) => (viewSpan > 0 ? (ms / viewSpan) * 100 : 0);
   function msAt(e: PointerEvent | MouseEvent, el: HTMLElement): number {
     const r = el.getBoundingClientRect();
-    return ((e.clientX - r.left) / r.width) * durationMs;
+    return view.startMs + ((e.clientX - r.left) / r.width) * viewSpan;
   }
+  function zoomBy(factor: number, anchorMs = nowMs) {
+    if (durationMs <= 0) return;
+    const next = tl.zoom({ startMs: view.startMs, spanMs: viewSpan }, factor, anchorMs, durationMs);
+    view = next.spanMs >= durationMs ? { startMs: 0, spanMs: 0 } : next;
+  }
+  const fit = () => (view = { startMs: 0, spanMs: 0 });
+  // Ctrl and the wheel zoom at the pointer; the wheel alone pans when zoomed.
+  function wheel(e: WheelEvent) {
+    const lane = (e.target as HTMLElement).closest('.lane, .segbar, .ruler') as HTMLElement | null;
+    if (!lane) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 1.25 : 0.8, msAt(e, lane));
+    } else if (zoomed) {
+      e.preventDefault();
+      const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / lane.clientWidth;
+      view = tl.clamp({ startMs: view.startMs + d * viewSpan, spanMs: view.spanMs }, durationMs);
+    }
+  }
+  const rulerTicks = $derived(tl.ticks({ startMs: view.startMs, spanMs: viewSpan }));
+  const tickStep = $derived(rulerTicks.length > 1 ? rulerTicks[1].ms - rulerTicks[0].ms : 1000);
 
   function seekOnLane(e: MouseEvent) {
     seekMs(msAt(e, e.currentTarget as HTMLElement));
@@ -588,11 +615,26 @@
       <section class="panel tracks">
         <span class="title">Tracks</span>
         <span class="mix-actions">
+          <button onclick={() => zoomBy(0.5)} disabled={!zoomed} title="Zoom out (Ctrl and wheel)">−</button>
+          <button
+            onclick={() => zoomBy(2)}
+            disabled={durationMs <= 2000 || (zoomed && viewSpan <= 2000)}
+            title="Zoom in (Ctrl and wheel)"
+          >
+            +
+          </button>
+          <button onclick={fit} disabled={!zoomed}>Fit</button>
           <button onclick={resetMix} disabled={mixIsFlat} title="Every track at 100 percent and unmuted">
             Reset mix
           </button>
         </span>
-        <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px">
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="ruler" onclick={seekOnLane} onwheel={wheel}>
+          {#each rulerTicks.filter((t) => pct(t.ms) < 95) as t (t.ms)}
+            <span class="tick mono" style:left="{pct(t.ms)}%">{tl.label(t.ms, tickStep)}</span>
+          {/each}
+        </div>
+        <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px" onwheel={wheel}>
           {#each clip?.tracks ?? [] as t, i (t.idx)}
             {@const gone = muted[i] || (anySolo && !solo[i])}
             <div class="controls" style:grid-row={i + 1}>
@@ -636,6 +678,8 @@
                 {durationMs}
                 {segments}
                 color={trackColor(i)}
+                viewStartMs={view.startMs}
+                viewMs={viewSpan}
               />
             </div>
           {/each}
@@ -651,7 +695,7 @@
                 class="seg"
                 class:sel={i === selected}
                 style:left="{pct(s.startMs)}%"
-                style:width="{pct(s.endMs - s.startMs)}%"
+                style:width="{pctLen(s.endMs - s.startMs)}%"
                 title="{seg.timecode(s.startMs)} to {seg.timecode(s.endMs)}"
               >
                 <span class="handle start" onpointerdown={(e) => dragEdge(e, i, 'start')}></span>
@@ -1003,9 +1047,27 @@
     justify-content: space-between;
     padding-left: 10px;
   }
+  .ruler {
+    position: relative;
+    height: 16px;
+    margin-left: 312px;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .tick {
+    position: absolute;
+    top: 0;
+    padding-left: 3px;
+    border-left: 1px solid var(--line-strong);
+    font-size: 10px;
+    color: var(--muted);
+    line-height: 14px;
+    white-space: nowrap;
+  }
   .segbar {
     grid-column: 2;
     position: relative;
+    overflow: hidden;
     background: #17181a;
     border-radius: var(--radius);
     cursor: pointer;
@@ -1045,6 +1107,7 @@
   .playhead-layer {
     grid-column: 2;
     position: relative;
+    overflow: hidden;
     pointer-events: none;
   }
   .playhead {
