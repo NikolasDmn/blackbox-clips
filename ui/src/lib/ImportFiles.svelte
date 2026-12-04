@@ -1,17 +1,19 @@
 <script lang="ts">
   // Import single video files dropped on the window or picked with
-  // "Add files". Each file is sent to the core, which copies it into the
-  // library like an inbox file.
+  // "Add files". In a browser each file is sent to the core; the desktop
+  // app passes paths, and the core copies those straight from disk. Either
+  // way it is imported like an inbox file.
 
-  import { importFile, isVideoFile } from './api';
+  import { api, importFile, isVideoFile } from './api';
   import { escapeLayer } from './escape';
   import { bytes } from './format';
   import { store } from './store.svelte';
 
   const GAME_KEY = 'blackbox.dropGame';
 
+  const nameOf = (f: File | string) => (typeof f === 'string' ? (f.split(/[\\/]/).pop() ?? f) : f.name);
   const files = $derived(store.dropped);
-  const videos = $derived(files.filter((f) => isVideoFile(f.name)));
+  const videos = $derived(files.filter((f) => isVideoFile(nameOf(f))));
   const skipped = $derived(files.length - videos.length);
 
   function initialGame(): string {
@@ -48,7 +50,18 @@
     busy = true;
     progress = videos.map(() => 0);
     errors = videos.map(() => null);
+    const paths = videos.filter((f): f is string => typeof f === 'string');
+    if (paths.length) {
+      try {
+        await api.importLocal(paths, g);
+        videos.forEach((f, i) => typeof f === 'string' && (progress[i] = 1));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        videos.forEach((f, i) => typeof f === 'string' && (errors[i] = msg));
+      }
+    }
     for (const [i, f] of videos.entries()) {
+      if (typeof f === 'string') continue;
       try {
         await importFile(f, g, (p) => (progress[i] = p));
         progress[i] = 1;
@@ -73,10 +86,10 @@
       </datalist>
     </label>
     <ul class="files">
-      {#each videos as f, i (f.name + i)}
+      {#each videos as f, i (nameOf(f) + i)}
         <li>
-          <span class="name" title={f.name}>{f.name}</span>
-          <span class="mono muted">{bytes(f.size)}</span>
+          <span class="name" title={typeof f === 'string' ? f : f.name}>{nameOf(f)}</span>
+          {#if typeof f !== 'string'}<span class="mono muted">{bytes(f.size)}</span>{/if}
           {#if errors[i]}
             <span class="bad small" title={errors[i]}>{errors[i]}</span>
           {:else if progress[i] === 1}

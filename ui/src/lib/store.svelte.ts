@@ -69,8 +69,9 @@ class Store {
   /** When the user asked to open a clip, for the click-to-playing time. */
   openRequestedAt: number | null = null;
 
-  /** Files dropped on the window or picked, waiting for the import dialog. */
-  dropped = $state<File[]>([]);
+  /** Files dropped on the window or picked, waiting for the import dialog.
+   *  The desktop app hands over paths instead of File objects. */
+  dropped = $state<(File | string)[]>([]);
 
   /** Open the export dialog once the player has the clip. */
   exportOnOpen = false;

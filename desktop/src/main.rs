@@ -126,6 +126,29 @@ fn may_quit(core: &blackbox_core::Core) -> bool {
         == rfd::MessageDialogResult::Custom("Quit".into())
 }
 
+/// Tell the page about files dragged over the window. It shows the drop
+/// overlay and, on drop, the import dialog with the files' paths.
+fn to_page(window: &tauri::Window, event: &tauri::DragDropEvent) {
+    let js = match event {
+        tauri::DragDropEvent::Enter { .. } => "window.__blackboxDrag?.(true)".to_string(),
+        tauri::DragDropEvent::Leave => "window.__blackboxDrag?.(false)".to_string(),
+        tauri::DragDropEvent::Drop { paths, .. } => {
+            let paths: Vec<String> = paths
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
+            format!(
+                "window.__blackboxDrop?.({})",
+                serde_json::to_string(&paths).unwrap_or_else(|_| "[]".into())
+            )
+        }
+        _ => return,
+    };
+    if let Some(w) = window.app_handle().get_webview_window("main") {
+        let _ = w.eval(js);
+    }
+}
+
 fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -291,9 +314,8 @@ fn main() {
                 .center()
                 .initialization_script(&init)
                 .visible(!background)
-                // Let dropped files reach the page as normal HTML drops, so
-                // the UI uploads them the same way as in a browser.
-                .disable_drag_drop_handler()
+                // Dropped files come in as paths (see on_window_event), so
+                // they are imported from where they are, with no upload.
                 .build()?;
             // With start at sign-in on, the app lives in the tray however it
             // was started, and closing the window keeps it there. Off, there
@@ -313,6 +335,10 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::DragDrop(drop) = event {
+                to_page(window, drop);
+                return;
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() != "main" {
                     return;

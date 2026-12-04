@@ -61,6 +61,21 @@
     if (current !== 'spike') store.start();
   });
 
+  // The desktop app reports file drags itself, with the files' paths.
+  type DropHooks = { __blackboxDrag?: (on: boolean) => void; __blackboxDrop?: (paths: string[]) => void };
+  onMount(() => {
+    const w = window as unknown as DropHooks;
+    w.__blackboxDrag = (on) => (dragging = on && current !== 'spike');
+    w.__blackboxDrop = (paths) => {
+      dragging = false;
+      if (current !== 'spike' && paths.length) store.dropped = paths;
+    };
+    return () => {
+      delete w.__blackboxDrag;
+      delete w.__blackboxDrop;
+    };
+  });
+
   // Drop video files anywhere to import them.
   let dragging = $state(false);
   let depth = 0;
