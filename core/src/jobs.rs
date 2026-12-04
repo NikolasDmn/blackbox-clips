@@ -512,6 +512,11 @@ async fn import(
     delete_original: bool,
 ) -> Result<Option<String>, String> {
     let core = &ctx.core;
+    if crate::inbox::in_use(src) {
+        return Err(
+            "the file is still being written. Try again when the recording has ended".into(),
+        );
+    }
     let stem = src
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
