@@ -37,10 +37,24 @@
     return m ? Number(m[1]) : null;
   });
 
+  // Fields save when they lose focus. Closing or hiding the window doesn't
+  // blur them, so do it here to save a half-written note.
+  function saveFocused() {
+    const el = document.activeElement;
+    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) el.blur();
+  }
+
   onMount(() => {
+    const onHide = () => document.visibilityState === 'hidden' && saveFocused();
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', saveFocused);
     const onHash = () => (current = route());
     window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', saveFocused);
+    };
   });
 
   $effect(() => {
