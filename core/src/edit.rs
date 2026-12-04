@@ -121,6 +121,55 @@ pub fn set_mix(c: &Connection, clip_id: i64, tracks: &[TrackMix]) -> OrgResult<(
     Ok(())
 }
 
+/// Rename one audio track. With `whole_game` the name also goes to the same
+/// track of every other clip of that game, and to clips of it imported later.
+/// Returns how many clips changed.
+pub fn rename_track(
+    c: &Connection,
+    clip_id: i64,
+    idx: i64,
+    label: &str,
+    whole_game: bool,
+) -> OrgResult<usize> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(OrgError::Invalid("track name can't be empty".into()));
+    }
+    if label.chars().count() > 40 {
+        return Err(OrgError::Invalid("track name is too long".into()));
+    }
+    let game: Option<i64> = c
+        .query_row("select game_id from clip where id = ?1", [clip_id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or(OrgError::NotFound)?;
+    let tx = c.unchecked_transaction()?;
+    let n = tx.execute(
+        "update audio_track set label = ?1 where clip_id = ?2 and idx = ?3",
+        params![label, clip_id, idx],
+    )?;
+    if n == 0 {
+        return Err(OrgError::Invalid(format!("clip has no audio track {idx}")));
+    }
+    let mut changed = 1;
+    if let (true, Some(g)) = (whole_game, game) {
+        changed += tx.execute(
+            "update audio_track set label = ?1
+             where idx = ?2 and clip_id != ?3
+               and clip_id in (select id from clip where game_id = ?4)",
+            params![label, idx, clip_id, g],
+        )?;
+        tx.execute(
+            "insert into game_track_label (game_id, idx, label) values (?1, ?2, ?3)
+             on conflict (game_id, idx) do update set label = excluded.label",
+            params![g, idx, label],
+        )?;
+    }
+    tx.commit()?;
+    Ok(changed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,5 +275,37 @@ mod tests {
             })
             .unwrap();
         assert_eq!(g, 1.5);
+    }
+
+    #[test]
+    fn rename_track_for_game() {
+        let c = db();
+        c.execute_batch(
+            "insert into clip (id, game_id, name, file_path, content_hash, added_at)
+               values (2, 1, 'b', 'y', 'h2', '2026-01-01');
+             insert into audio_track (clip_id, idx, label) values (2, 0, 'Track 1'), (2, 1, 'Track 2');",
+        )
+        .unwrap();
+        assert!(rename_track(&c, 1, 1, "  ", false).is_err());
+        assert!(rename_track(&c, 1, 5, "Discord", false).is_err());
+        assert_eq!(rename_track(&c, 1, 1, "Discord", false).unwrap(), 1);
+        let other: String = c
+            .query_row(
+                "select label from audio_track where clip_id = 2 and idx = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(other, "Track 2");
+        assert_eq!(rename_track(&c, 1, 1, " Discord ", true).unwrap(), 2);
+        let (other, saved): (String, String) = c
+            .query_row(
+                "select a.label, g.label from audio_track a, game_track_label g
+                 where a.clip_id = 2 and a.idx = 1 and g.game_id = 1 and g.idx = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((other.as_str(), saved.as_str()), ("Discord", "Discord"));
     }
 }

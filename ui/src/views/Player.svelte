@@ -1,7 +1,8 @@
 <script lang="ts">
   // Player and editor for one clip: proxy video as the clock, one lane per
   // audio track with live mute, solo and gain, and a segment bar for cuts.
-  // Cuts save as soon as they change. The mix is live until "Save mix".
+  // Cuts and the mix save as soon as they change; Undo steps back through
+  // both. Solo is for listening only and is never saved.
 
   import { onDestroy, onMount } from 'svelte';
   import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
@@ -17,6 +18,8 @@
   import * as seg from '../lib/segments';
   import PanelToggle from '../lib/PanelToggle.svelte';
   import { prefs } from '../lib/prefs.svelte';
+  import { History } from '../lib/history';
+  import * as tl from '../lib/timeline';
   import { store } from '../lib/store.svelte';
 
   let { id }: { id: number } = $props();
@@ -67,6 +70,7 @@
     // Exports read the saved cuts; make sure the latest ones are stored.
     clearTimeout(saveTimer);
     if (pendingSave) await pendingSave();
+    await flushMix();
     exporting = true;
   }
 
@@ -80,10 +84,7 @@
   async function openBake() {
     clearTimeout(saveTimer);
     if (pendingSave) await pendingSave();
-    if (mixDirty) {
-      notice = 'Save or revert the mix first; a bake uses the saved mix.';
-      return;
-    }
+    await flushMix();
     await loadBake();
   }
 
@@ -224,6 +225,7 @@
     raf = requestAnimationFrame(tick);
     if (!video || !player) return;
     nowMs = video.currentTime * 1000;
+    if (zoomed && !video.paused) view = tl.follow(view, nowMs, durationMs);
     if (!durationMs && Number.isFinite(video.duration)) durationMs = video.duration * 1000;
     levels = player.levels();
     if (preview && !video.paused && !video.seeking && segments.length) {
@@ -255,6 +257,7 @@
     cancelAnimationFrame(raf);
     clearTimeout(saveTimer);
     if (pendingSave) void pendingSave();
+    void flushMix();
     player?.destroy();
     player = null;
   });
@@ -289,16 +292,31 @@
   // ---- mix
 
   function setGain(i: number, v: number) {
+    checkpoint(`gain${i}`);
     gains[i] = v;
     player?.setGain(i, v);
+    queueMix();
   }
   function toggleMute(i: number) {
+    checkpoint('mute');
     muted[i] = !muted[i];
     player?.setMuted(i, muted[i]);
+    queueMix();
   }
   function toggleSolo(i: number) {
     solo[i] = !solo[i];
     player?.setSolo(i, solo[i]);
+  }
+
+  // The mix saves a moment after the last change, like cuts do.
+  let mixTimer: ReturnType<typeof setTimeout> | undefined;
+  function queueMix() {
+    clearTimeout(mixTimer);
+    mixTimer = setTimeout(() => void saveMix(), 400);
+  }
+  async function flushMix() {
+    clearTimeout(mixTimer);
+    if (mixDirty) await saveMix();
   }
 
   async function saveMix() {
@@ -307,31 +325,108 @@
     try {
       await api.setMix(clip.id, tracks);
       clip = { ...clip, tracks: clip.tracks.map((t, i) => ({ ...t, gain: gains[i], muted: muted[i] })) };
-      notice = 'Mix saved.';
     } catch (e) {
       notice = e instanceof Error ? e.message : String(e);
     }
   }
 
-  function revertMix() {
-    if (!clip) return;
-    clip.tracks.forEach((t, i) => {
-      setGain(i, t.gain);
-      muted[i] = t.muted;
-      player?.setMuted(i, t.muted);
+  function resetMix() {
+    checkpoint('reset-mix');
+    gains.forEach((_, i) => {
+      gains[i] = 1;
+      muted[i] = false;
+      player?.setGain(i, 1);
+      player?.setMuted(i, false);
     });
+    queueMix();
   }
+  const mixIsFlat = $derived(gains.every((g) => Math.abs(g - 1) < 0.001) && muted.every((m) => !m));
+
+  // ---- undo
+
+  interface Snapshot {
+    segments: seg.Segment[];
+    gains: number[];
+    muted: boolean[];
+  }
+  const history = new History<Snapshot>();
+  let canUndo = $state(false);
+  let canRedo = $state(false);
+  const snapshot = (): Snapshot => ({
+    segments: segments.map((x) => ({ ...x })),
+    gains: [...gains],
+    muted: [...muted],
+  });
+  function checkpoint(group: string) {
+    history.record(snapshot(), group);
+    canUndo = history.canUndo;
+    canRedo = history.canRedo;
+  }
+  function restore(snap: Snapshot | null) {
+    canUndo = history.canUndo;
+    canRedo = history.canRedo;
+    if (!snap) return;
+    setSegments(
+      snap.segments.map((x) => ({ ...x })),
+      '',
+      false,
+    );
+    snap.gains.forEach((g, i) => {
+      gains[i] = g;
+      muted[i] = snap.muted[i];
+      player?.setGain(i, g);
+      player?.setMuted(i, snap.muted[i]);
+    });
+    queueMix();
+  }
+  const undo = () => restore(history.undo(snapshot()));
+  const redo = () => restore(history.redo(snapshot()));
 
   // ---- cuts
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingSave: (() => Promise<void>) | null = null;
 
-  function setSegments(next: seg.Segment[] | null, why = '') {
+  // Track names: double-click a name, or use the pencil, to change it.
+  let naming = $state<{ idx: number; label: string; wholeGame: boolean } | null>(null);
+  let nameError = $state('');
+
+  function startNaming(idx: number, label: string) {
+    naming = { idx, label, wholeGame: false };
+    nameError = '';
+  }
+
+  async function saveName() {
+    if (!clip || !naming) return;
+    const n = naming;
+    try {
+      const r = await api.renameTrack(clip.id, n.idx, n.label, n.wholeGame);
+      const t = clip.tracks.find((x) => x.idx === n.idx);
+      if (t) t.label = n.label.trim();
+      naming = null;
+      if (n.wholeGame && r.changed > 1) notice = `Renamed in ${r.changed} ${clip.game} clips`;
+    } catch (e) {
+      nameError = (e as Error).message;
+    }
+  }
+
+  function focusSelect(el: HTMLInputElement) {
+    el.focus();
+    el.select();
+  }
+
+  function nameKey(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === 'Enter') saveName();
+    if (e.key === 'Escape') naming = null;
+  }
+
+  function setSegments(next: seg.Segment[] | null, why = '', record = true) {
     if (!next) {
       if (why) notice = why;
       return;
     }
+    if (record) checkpoint('cut');
     segments = next;
     notice = '';
     selected = Math.min(selected, next.length - 1);
@@ -371,11 +466,37 @@
   // ---- timeline geometry
 
   let bar = $state<HTMLElement>();
-  const pct = (ms: number) => (durationMs > 0 ? (ms / durationMs) * 100 : 0);
+  // The visible part of the clip. Zoomed out it is the whole clip.
+  let view = $state<tl.View>({ startMs: 0, spanMs: 0 });
+  const viewSpan = $derived(view.spanMs > 0 ? view.spanMs : durationMs);
+  const zoomed = $derived(view.spanMs > 0 && view.spanMs < durationMs);
+  const pct = (ms: number) => (viewSpan > 0 ? ((ms - view.startMs) / viewSpan) * 100 : 0);
+  const pctLen = (ms: number) => (viewSpan > 0 ? (ms / viewSpan) * 100 : 0);
   function msAt(e: PointerEvent | MouseEvent, el: HTMLElement): number {
     const r = el.getBoundingClientRect();
-    return ((e.clientX - r.left) / r.width) * durationMs;
+    return view.startMs + ((e.clientX - r.left) / r.width) * viewSpan;
   }
+  function zoomBy(factor: number, anchorMs = nowMs) {
+    if (durationMs <= 0) return;
+    const next = tl.zoom({ startMs: view.startMs, spanMs: viewSpan }, factor, anchorMs, durationMs);
+    view = next.spanMs >= durationMs ? { startMs: 0, spanMs: 0 } : next;
+  }
+  const fit = () => (view = { startMs: 0, spanMs: 0 });
+  // Ctrl and the wheel zoom at the pointer; the wheel alone pans when zoomed.
+  function wheel(e: WheelEvent) {
+    const lane = (e.target as HTMLElement).closest('.lane, .segbar, .ruler') as HTMLElement | null;
+    if (!lane) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      zoomBy(e.deltaY < 0 ? 1.25 : 0.8, msAt(e, lane));
+    } else if (zoomed) {
+      e.preventDefault();
+      const d = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) / lane.clientWidth;
+      view = tl.clamp({ startMs: view.startMs + d * viewSpan, spanMs: view.spanMs }, durationMs);
+    }
+  }
+  const rulerTicks = $derived(tl.ticks({ startMs: view.startMs, spanMs: viewSpan }));
+  const tickStep = $derived(rulerTicks.length > 1 ? rulerTicks[1].ms - rulerTicks[0].ms : 1000);
 
   function seekOnLane(e: MouseEvent) {
     seekMs(msAt(e, e.currentTarget as HTMLElement));
@@ -394,6 +515,7 @@
     const el = bar;
     if (!el) return;
     selected = i;
+    checkpoint('drag');
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
     const move = (ev: PointerEvent) => {
@@ -404,7 +526,7 @@
     const up = () => {
       target.removeEventListener('pointermove', move);
       target.removeEventListener('pointerup', up);
-      setSegments(segments);
+      setSegments(segments, '', false);
     };
     target.addEventListener('pointermove', move);
     target.addEventListener('pointerup', up);
@@ -416,6 +538,14 @@
     if (exporting || bake || deleting) return;
     const t = e.target as HTMLElement;
     if (t.closest('input, textarea, select, [contenteditable]')) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'z' && !e.shiftKey) undo();
+      else if (k === 'y' || (k === 'z' && e.shiftKey)) redo();
+      else return;
+      e.preventDefault();
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === ' ') {
       e.preventDefault();
@@ -436,8 +566,6 @@
       if (i < gains.length) toggleMute(i);
     } else if (e.key === 'e' || e.key === 'E') {
       void openExport();
-    } else if (e.key === 'Escape') {
-      window.location.hash = '#/';
     }
   }
 </script>
@@ -501,6 +629,8 @@
         >
           Later ›
         </button>
+        <button onclick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">Undo</button>
+        <button onclick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)">Redo</button>
         {#if cut}<button class="link" onclick={resetCuts}>Reset cuts</button>{/if}
         <label class="check muted small"><input type="checkbox" bind:checked={preview} /> Skip cut parts</label>
         <span class="muted small notice" title={notice}>{notice}</span>
@@ -519,15 +649,55 @@
       <section class="panel tracks">
         <span class="title">Tracks</span>
         <span class="mix-actions">
-          <button onclick={revertMix} disabled={!mixDirty}>Revert mix</button>
-          <button onclick={saveMix} disabled={!mixDirty}>Save mix</button>
+          <button onclick={() => zoomBy(0.5)} disabled={!zoomed} title="Zoom out (Ctrl and wheel)">−</button>
+          <button
+            onclick={() => zoomBy(2)}
+            disabled={durationMs <= 2000 || (zoomed && viewSpan <= 2000)}
+            title="Zoom in (Ctrl and wheel)"
+          >
+            +
+          </button>
+          <button onclick={fit} disabled={!zoomed}>Fit</button>
+          <button onclick={resetMix} disabled={mixIsFlat} title="Every track at 100 percent and unmuted">
+            Reset mix
+          </button>
         </span>
-        <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px">
+        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+        <div class="ruler" onclick={seekOnLane} onwheel={wheel}>
+          {#each rulerTicks.filter((t) => pct(t.ms) < 95) as t (t.ms)}
+            <span class="tick mono" style:left="{pct(t.ms)}%">{tl.label(t.ms, tickStep)}</span>
+          {/each}
+        </div>
+        <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px" onwheel={wheel}>
           {#each clip?.tracks ?? [] as t, i (t.idx)}
             {@const gone = muted[i] || (anySolo && !solo[i])}
             <div class="controls" style:grid-row={i + 1}>
               <span class="swatch" style:background={trackColor(i)}></span>
-              <span class="label" class:gone title={t.label}>{t.label}</span>
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <span
+                class="label"
+                class:gone
+                title="{t.label}. Double-click to rename."
+                ondblclick={() => startNaming(t.idx, t.label)}
+              >
+                {t.label}
+              </span>
+              {#if naming?.idx === t.idx}
+                <div class="naming" class:up={i > 0} role="dialog" aria-label="Rename track">
+                  <input bind:value={naming.label} maxlength="40" use:focusSelect onkeydown={nameKey} />
+                  {#if clip?.game}
+                    <label class="whole">
+                      <input type="checkbox" bind:checked={naming.wholeGame} />
+                      Use for all {clip.game} clips
+                    </label>
+                  {/if}
+                  {#if nameError}<p class="err">{nameError}</p>{/if}
+                  <div class="row">
+                    <button onclick={() => (naming = null)}>Cancel</button>
+                    <button class="primary" onclick={saveName} disabled={!naming.label.trim()}>Rename</button>
+                  </div>
+                </div>
+              {/if}
               <button
                 class="tog"
                 class:on={muted[i]}
@@ -566,6 +736,8 @@
                 {durationMs}
                 {segments}
                 color={trackColor(i)}
+                viewStartMs={view.startMs}
+                viewMs={viewSpan}
               />
             </div>
           {/each}
@@ -581,7 +753,7 @@
                 class="seg"
                 class:sel={i === selected}
                 style:left="{pct(s.startMs)}%"
-                style:width="{pct(s.endMs - s.startMs)}%"
+                style:width="{pctLen(s.endMs - s.startMs)}%"
                 title="{seg.timecode(s.startMs)} to {seg.timecode(s.endMs)}"
               >
                 <span class="handle start" onpointerdown={(e) => dragEdge(e, i, 'start')}></span>
@@ -863,6 +1035,7 @@
     row-gap: 4px;
   }
   .controls {
+    position: relative;
     grid-column: 1;
     display: flex;
     align-items: center;
@@ -882,6 +1055,44 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 13px;
+  }
+  .label {
+    cursor: text;
+  }
+  .naming {
+    position: absolute;
+    top: 46px;
+    left: 0;
+    z-index: 20;
+    width: 260px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+  }
+  .naming.up {
+    top: auto;
+    bottom: 46px;
+  }
+  .naming .whole {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .naming .row {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .naming .err {
+    margin: 0;
+    font-size: 12px;
+    color: var(--bad);
   }
   .label.gone {
     color: var(--muted);
@@ -933,9 +1144,27 @@
     justify-content: space-between;
     padding-left: 10px;
   }
+  .ruler {
+    position: relative;
+    height: 16px;
+    margin-left: 312px;
+    overflow: hidden;
+    cursor: pointer;
+  }
+  .tick {
+    position: absolute;
+    top: 0;
+    padding-left: 3px;
+    border-left: 1px solid var(--line-strong);
+    font-size: 10px;
+    color: var(--muted);
+    line-height: 14px;
+    white-space: nowrap;
+  }
   .segbar {
     grid-column: 2;
     position: relative;
+    overflow: hidden;
     background: #17181a;
     border-radius: var(--radius);
     cursor: pointer;
@@ -975,6 +1204,7 @@
   .playhead-layer {
     grid-column: 2;
     position: relative;
+    overflow: hidden;
     pointer-events: none;
   }
   .playhead {

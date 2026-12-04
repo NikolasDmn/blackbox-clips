@@ -775,6 +775,19 @@ async fn saves_segments_and_mix() {
     assert_eq!(clip["tracks"][1]["muted"], true);
     assert_eq!(clip["tracks"][0]["muted"], false);
 
+    let res = send(
+        &s,
+        request(
+            "PUT",
+            "/api/clips/1/tracks/1",
+            serde_json::json!({ "label": "Discord", "wholeGame": true }),
+        ),
+    )
+    .await;
+    assert_eq!(json(res).await["changed"], 1);
+    let clip = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(clip["tracks"][1]["label"], "Discord");
+
     let overlap =
         serde_json::json!([{ "startMs": 0, "endMs": 5000 }, { "startMs": 4000, "endMs": 9000 }]);
     let res = send(

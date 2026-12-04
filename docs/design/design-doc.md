@@ -211,7 +211,7 @@ The viewer plays the proxy in a muted `<video>`. Each audio file is loaded into 
 
 **Sync.** The video element is the master clock. A small scheduler starts every audio source at `video.currentTime` and re-seeks any source whose drift exceeds about 40 ms. Seek, pause and playback-rate changes restart all sources together. Keep this logic in one `MultiTrackPlayer` class with no UI code so it can be tested alone.
 
-**Saved vs live state.** Playback state (mute, solo, gain) is live. The saved default mix lives in `audio_track.gain` and `muted` and is applied on open. A "save mix" action writes live state back.
+**Saved vs live state.** Playback state (mute, solo, gain) is live. The saved default mix lives in `audio_track.gain` and `muted` and is applied on open. Gain and mute changes are saved as they happen (debounced, and flushed before an export or bake); solo stays live only. "Reset mix" puts every track back to 100 percent and unmuted, and Undo covers both cuts and the mix.
 
 **Fallback if the webview misbehaves.** WebKitGTK on Linux has weaker media support than WebView2 on Windows. Milestone 0 is a spike to prove this design on both. If sync is unreliable, the fallback is to serve the UI in the user's normal browser from the local server (the same code path Docker mode uses), and the second fallback is embedding libmpv with an `amix` filter graph and per-track volume controlled over IPC.
 
@@ -339,7 +339,7 @@ The user can still choose Export anyway. The warning never blocks. Warnings can 
 - **Dedup.** Hash content (a fast hash such as BLAKE3 over the whole file). A file whose hash is already in `clip.content_hash` is shown as "already imported" and never copied twice.
 - **Copy.** Stream to a temporary name inside the library, fsync, rename into `clips/<game>/`, then verify the hash. Only after that, and only if the user chose it, delete the original.
 - **Job queue.** Import, proxy build and export run as background jobs in a bounded worker pool with persisted state, so a crash mid-import resumes or cleanly retries. The UI shows a jobs panel with progress and cancel.
-- **Probe.** `ffprobe -v error -show_format -show_streams -of json` provides duration, resolution, fps, codecs, the audio track list and the container creation time. Default track labels are "Track 1", "Track 2" or the stream title when the recorder wrote one.
+- **Probe.** `ffprobe -v error -show_format -show_streams -of json` provides duration, resolution, fps, codecs, the audio track list and the container creation time. Default track labels are "Track 1", "Track 2" or the stream title when the recorder wrote one. A name the user gave a track for the whole game (`game_track_label`) wins over both.
 - **Failure handling.** An unreadable or corrupt file stays in the inbox with an error badge and a retry action. It never creates a half-made clip record.
 
 ## UI and UX

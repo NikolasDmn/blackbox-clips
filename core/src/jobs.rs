@@ -563,12 +563,22 @@ async fn import(
             // Importing on purpose undoes an earlier remove or ignore.
             tx.execute("delete from dismissed where hash = ?1", [&copied.hash])?;
             for a in &info.audio {
+                // A name the user set for this game wins over the file's.
+                let chosen: Option<String> = tx
+                    .query_row(
+                        "select label from game_track_label where game_id = ?1 and idx = ?2",
+                        params![game_id, a.idx as i64],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
                 tx.execute(
                     "insert into audio_track (clip_id, idx, label, codec, channels) values (?1, ?2, ?3, ?4, ?5)",
                     params![
                         clip_id,
                         a.idx as i64,
-                        a.title.clone().unwrap_or_else(|| format!("Track {}", a.idx + 1)),
+                        chosen
+                            .or_else(|| a.title.clone())
+                            .unwrap_or_else(|| format!("Track {}", a.idx + 1)),
                         a.codec,
                         a.channels
                     ],

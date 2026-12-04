@@ -335,6 +335,8 @@ export const api = {
   setClipTags: (id: number, names: string[]) => request<unknown>('PUT', `/api/clips/${id}/tags`, { names }),
   setSegments: (id: number, segments: Segment[]) => request<unknown>('PUT', `/api/clips/${id}/segments`, { segments }),
   setMix: (id: number, tracks: TrackMix[]) => request<unknown>('PUT', `/api/clips/${id}/mix`, { tracks }),
+  renameTrack: (id: number, idx: number, label: string, wholeGame: boolean) =>
+    request<{ changed: number }>('PUT', `/api/clips/${id}/tracks/${idx}`, { label, wholeGame }),
   /** Peak data for the lanes, or null while it is still being built. */
   waveforms: async (id: number): Promise<Waveforms | null> => {
     const res = await fetch(cacheUrl(id, 'waveforms.json'), { cache: 'no-store' });
