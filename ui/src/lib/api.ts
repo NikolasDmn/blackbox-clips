@@ -173,6 +173,8 @@ export interface Preset {
   videoKbps: number | null;
   audioKbps: number | null;
   sizeLimitMb: number | null;
+  /** Shipped with the app: can be duplicated but not changed. */
+  builtin: boolean;
 }
 
 export interface ExportSettings {
@@ -358,6 +360,9 @@ export const api = {
     return res.ok ? ((await res.json()) as Waveforms) : null;
   },
   presets: () => getJson<Preset[]>('/api/presets'),
+  createPreset: (p: Omit<Preset, 'id' | 'builtin'>) => request<Preset>('POST', '/api/presets', p),
+  updatePreset: (id: number, p: Omit<Preset, 'id' | 'builtin'>) => request<Preset>('PATCH', `/api/presets/${id}`, p),
+  deletePreset: (id: number) => request<unknown>('DELETE', `/api/presets/${id}`),
   estimateExport: (id: number, s: ExportSettings) =>
     request<ExportEstimate>('POST', `/api/clips/${id}/export/estimate`, s),
   startExport: (id: number, s: ExportSettings) => request<{ queued: number }>('POST', `/api/clips/${id}/export`, s),

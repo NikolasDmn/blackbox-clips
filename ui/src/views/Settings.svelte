@@ -1,9 +1,10 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api, type AppSettings, type Preset } from '../lib/api';
+  import { api, type AppSettings } from '../lib/api';
   import Confirm from '../lib/Confirm.svelte';
   import { bytes } from '../lib/format';
   import Header from '../lib/Header.svelte';
+  import PresetTable from '../lib/PresetTable.svelte';
   import { prefs, SCALES } from '../lib/prefs.svelte';
   import { store } from '../lib/store.svelte';
 
@@ -20,7 +21,6 @@
 
   let draft = $state<AppSettings | null>(null);
   let saved = $state<AppSettings | null>(null);
-  let presets = $state<Preset[]>([]);
   let message = $state('');
   let error = $state('');
   let busy = $state(false);
@@ -68,11 +68,10 @@
 
   onMount(async () => {
     try {
-      const [s, p] = await Promise.all([api.settings(), api.presets()]);
+      const s = await api.settings();
       saved = s;
       draft = { ...s };
       ffmpegText = s.ffmpegDir ?? '';
-      presets = p;
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
     }
@@ -107,8 +106,6 @@
     ffmpegText = saved.ffmpegDir ?? '';
     error = '';
   }
-
-  const res = (h: number | null) => (h === null ? 'source' : `${h}p`);
 </script>
 
 <div class="app">
@@ -249,27 +246,7 @@
             <input type="checkbox" bind:checked={draft.sizeWarnings} />
             Warn when a clip is too long to fit its size limit at acceptable quality
           </label>
-          <table class="presets">
-            <thead>
-              <tr>
-                <th>Preset</th><th>Resolution</th><th>Frame rate</th><th>Size limit</th><th>Video</th><th>Audio</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#each presets as p (p.id)}
-                <tr>
-                  <td>{p.name}</td>
-                  <td class="mono">{res(p.height)}</td>
-                  <td class="mono">{p.fps ?? 'source'}</td>
-                  <td class="mono">{p.sizeLimitMb === null ? 'none' : `${p.sizeLimitMb} MB`}</td>
-                  <td class="mono">
-                    {p.videoKbps === null ? (p.sizeLimitMb ? 'auto' : 'source') : `${p.videoKbps / 1000} Mbps`}
-                  </td>
-                  <td class="mono">{p.audioKbps === null ? 'copy' : `${p.audioKbps} kbps`}</td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
+          <PresetTable />
         </section>
 
         <section class="panel" id="tools">
@@ -470,21 +447,6 @@
   }
   .error {
     color: var(--bad);
-  }
-  .presets {
-    border-collapse: collapse;
-    font-size: 12px;
-  }
-  .presets th {
-    text-align: left;
-    color: var(--muted);
-    font-weight: 500;
-    padding: 4px 12px 4px 0;
-    border-bottom: 1px solid var(--line);
-  }
-  .presets td {
-    padding: 5px 12px 5px 0;
-    border-bottom: 1px solid var(--line);
   }
   .actions {
     display: flex;

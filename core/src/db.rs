@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_track_labels.sql"),
     include_str!("../migrations/0007_library_hygiene.sql"),
     include_str!("../migrations/0008_inbox.sql"),
+    include_str!("../migrations/0009_custom_presets.sql"),
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

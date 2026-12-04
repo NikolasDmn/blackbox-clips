@@ -13,6 +13,7 @@ pub mod jobs;
 pub mod library;
 pub mod media;
 pub mod organize;
+pub mod presets;
 pub mod relocate;
 pub mod server;
 pub mod settings;

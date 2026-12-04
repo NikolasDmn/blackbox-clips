@@ -95,7 +95,11 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/export", post(start_export))
         .route("/api/clips/{id}/export/estimate", post(estimate_export))
         .route("/api/clips/{id}/exports", get(list_exports))
-        .route("/api/presets", get(presets))
+        .route("/api/presets", get(presets).post(create_preset))
+        .route(
+            "/api/presets/{id}",
+            patch(update_preset).delete(delete_preset),
+        )
         .route("/api/people", get(people).post(create_person))
         .route(
             "/api/people/{id}",
@@ -697,36 +701,31 @@ async fn rename_track(
     Ok(Json(serde_json::json!({ "changed": changed })))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Preset {
-    id: i64,
-    name: String,
-    height: Option<u32>,
-    fps: Option<f64>,
-    video_kbps: Option<u32>,
-    audio_kbps: Option<u32>,
-    size_limit_mb: Option<f64>,
+async fn presets(State(core): State<AppState>) -> ApiResult<Vec<crate::presets::Preset>> {
+    Ok(Json(core.with_db(crate::presets::list)?))
 }
 
-async fn presets(State(core): State<AppState>) -> ApiResult<Vec<Preset>> {
-    Ok(Json(core.db(|c| {
-        c.prepare(
-            "select id, name, height, fps, video_kbps, audio_kbps, size_limit_mb from preset order by id",
-        )?
-        .query_map([], |r| {
-            Ok(Preset {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                height: r.get(2)?,
-                fps: r.get(3)?,
-                video_kbps: r.get(4)?,
-                audio_kbps: r.get(5)?,
-                size_limit_mb: r.get(6)?,
-            })
-        })?
-        .collect()
-    })?))
+async fn create_preset(
+    State(core): State<AppState>,
+    Json(p): Json<crate::presets::Preset>,
+) -> ApiResult<crate::presets::Preset> {
+    Ok(Json(core.with_db(|c| crate::presets::create(c, &p))?))
+}
+
+async fn update_preset(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(p): Json<crate::presets::Preset>,
+) -> ApiResult<crate::presets::Preset> {
+    Ok(Json(core.with_db(|c| crate::presets::update(c, id, &p))?))
+}
+
+async fn delete_preset(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    core.with_db(|c| crate::presets::delete(c, id))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 fn export_info(core: &Core, id: i64) -> Result<crate::export::ClipInfo, ApiError> {
