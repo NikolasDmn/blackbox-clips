@@ -95,7 +95,11 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/export", post(start_export))
         .route("/api/clips/{id}/export/estimate", post(estimate_export))
         .route("/api/clips/{id}/exports", get(list_exports))
-        .route("/api/presets", get(presets))
+        .route("/api/presets", get(presets).post(create_preset))
+        .route(
+            "/api/presets/{id}",
+            patch(update_preset).delete(delete_preset),
+        )
         .route("/api/people", get(people).post(create_person))
         .route(
             "/api/people/{id}",
@@ -107,7 +111,10 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/tags/{id}/merge", post(merge_tag))
         .route("/api/sources", get(sources).post(add_source))
         .route("/api/sources/pick", post(pick_source))
-        .route("/api/sources/{id}", delete(remove_source))
+        .route(
+            "/api/sources/{id}",
+            delete(remove_source).patch(update_source),
+        )
         .route("/api/inbox", get(inbox_list))
         .route("/api/inbox/rescan", post(rescan))
         .route("/api/inbox/ignore", post(ignore_files))
@@ -694,36 +701,31 @@ async fn rename_track(
     Ok(Json(serde_json::json!({ "changed": changed })))
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Preset {
-    id: i64,
-    name: String,
-    height: Option<u32>,
-    fps: Option<f64>,
-    video_kbps: Option<u32>,
-    audio_kbps: Option<u32>,
-    size_limit_mb: Option<f64>,
+async fn presets(State(core): State<AppState>) -> ApiResult<Vec<crate::presets::Preset>> {
+    Ok(Json(core.with_db(crate::presets::list)?))
 }
 
-async fn presets(State(core): State<AppState>) -> ApiResult<Vec<Preset>> {
-    Ok(Json(core.db(|c| {
-        c.prepare(
-            "select id, name, height, fps, video_kbps, audio_kbps, size_limit_mb from preset order by id",
-        )?
-        .query_map([], |r| {
-            Ok(Preset {
-                id: r.get(0)?,
-                name: r.get(1)?,
-                height: r.get(2)?,
-                fps: r.get(3)?,
-                video_kbps: r.get(4)?,
-                audio_kbps: r.get(5)?,
-                size_limit_mb: r.get(6)?,
-            })
-        })?
-        .collect()
-    })?))
+async fn create_preset(
+    State(core): State<AppState>,
+    Json(p): Json<crate::presets::Preset>,
+) -> ApiResult<crate::presets::Preset> {
+    Ok(Json(core.with_db(|c| crate::presets::create(c, &p))?))
+}
+
+async fn update_preset(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(p): Json<crate::presets::Preset>,
+) -> ApiResult<crate::presets::Preset> {
+    Ok(Json(core.with_db(|c| crate::presets::update(c, id, &p))?))
+}
+
+async fn delete_preset(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    core.with_db(|c| crate::presets::delete(c, id))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 fn export_info(core: &Core, id: i64) -> Result<crate::export::ClipInfo, ApiError> {
@@ -955,20 +957,23 @@ async fn merge_tag(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Source {
     id: i64,
     path: String,
     exists: bool,
+    auto_import: bool,
 }
 
 async fn sources(State(core): State<AppState>) -> ApiResult<Vec<Source>> {
     Ok(Json(
-        core.source_paths()
+        core.sources()
             .into_iter()
-            .map(|(id, p)| Source {
-                id,
-                exists: p.is_dir(),
-                path: p.to_string_lossy().into_owned(),
+            .map(|s| Source {
+                id: s.id,
+                exists: s.path.is_dir(),
+                path: s.path.to_string_lossy().into_owned(),
+                auto_import: s.auto_import,
             })
             .collect(),
     ))
@@ -998,6 +1003,30 @@ fn add_source_path(core: &Core, path: &Path) -> Result<(), ApiError> {
     core.rescan.notify_one();
     core.emit(Event::Inbox);
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourcePatch {
+    auto_import: bool,
+}
+
+async fn update_source(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<SourcePatch>,
+) -> ApiResult<serde_json::Value> {
+    let n = core.db(|c| {
+        c.execute(
+            "update source set auto_import = ?2 where id = ?1",
+            rusqlite::params![id, b.auto_import],
+        )
+    })?;
+    if n == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such folder".into()));
+    }
+    core.rescan();
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn add_source(

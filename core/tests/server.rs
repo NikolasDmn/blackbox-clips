@@ -506,20 +506,27 @@ async fn a_corrupt_file_fails_without_a_clip_record() {
         post("/api/sources", serde_json::json!({ "path": source })),
     )
     .await;
-    wait_for("inbox", async || {
+    // The scan already reads the file and says it is damaged.
+    wait_for("inbox to flag the file", async || {
         let inbox = json(send(&s, get("/api/inbox")).await).await;
-        inbox
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|e| e["status"] == "new")
+        inbox.as_array().unwrap().iter().any(|e| {
+            e["status"] == "error"
+                && e["error"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("not a playable video"))
+        })
     })
     .await;
-    send(
-        &s,
-        post("/api/import", serde_json::json!({ "paths": [bad] })),
+    // Importing it anyway fails cleanly.
+    let res = json(
+        send(
+            &s,
+            post("/api/import", serde_json::json!({ "paths": [bad] })),
+        )
+        .await,
     )
     .await;
+    assert_eq!(res["queued"], 1);
     wait_for("job to fail", async || {
         let jobs = json(send(&s, get("/api/jobs")).await).await;
         jobs.as_array()
@@ -1677,4 +1684,47 @@ async fn games_can_be_renamed_and_merged_with_their_files() {
     );
     assert!(s.core.library.resolve("clips/Apex Legends/a.mp4").is_file());
     assert!(!s.core.library.clips_dir().join("Apex").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_folder_can_import_new_clips_on_its_own() {
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg not found");
+        return;
+    }
+    let s = setup();
+    s.core.start(2);
+    let source = s.dir.path().join("Clips");
+    std::fs::create_dir_all(source.join("Apex")).unwrap();
+    let res = send(
+        &s,
+        post("/api/sources", serde_json::json!({ "path": source })),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let sources = json(send(&s, get("/api/sources")).await).await;
+    assert_eq!(sources[0]["autoImport"], false);
+    let id = sources[0]["id"].as_i64().unwrap();
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            &format!("/api/sources/{id}"),
+            serde_json::json!({ "autoImport": true }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let clip = source.join("Apex").join("win.mkv");
+    make_clip(&clip);
+    s.core.rescan();
+    wait_for("the clip to import by itself", async || {
+        let clips = json(send(&s, get("/api/clips")).await).await;
+        clips.as_array().unwrap().len() == 1
+    })
+    .await;
+    let inbox = json(send(&s, get("/api/inbox")).await).await;
+    assert!(inbox[0]["durationMs"].as_i64().unwrap() > 0);
+    assert!(clip.exists(), "auto import never deletes the original");
 }

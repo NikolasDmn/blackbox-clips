@@ -173,6 +173,8 @@ export interface Preset {
   videoKbps: number | null;
   audioKbps: number | null;
   sizeLimitMb: number | null;
+  /** Shipped with the app: can be duplicated but not changed. */
+  builtin: boolean;
 }
 
 export interface ExportSettings {
@@ -231,6 +233,8 @@ export interface Source {
   id: number;
   path: string;
   exists: boolean;
+  /** Import new files from this folder without asking. */
+  autoImport: boolean;
 }
 
 export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'missing' | 'error';
@@ -241,6 +245,7 @@ export interface InboxEntry {
   game: string;
   size: number;
   mtimeMs: number;
+  durationMs: number | null;
   status: InboxStatus;
   error: string | null;
 }
@@ -355,6 +360,9 @@ export const api = {
     return res.ok ? ((await res.json()) as Waveforms) : null;
   },
   presets: () => getJson<Preset[]>('/api/presets'),
+  createPreset: (p: Omit<Preset, 'id' | 'builtin'>) => request<Preset>('POST', '/api/presets', p),
+  updatePreset: (id: number, p: Omit<Preset, 'id' | 'builtin'>) => request<Preset>('PATCH', `/api/presets/${id}`, p),
+  deletePreset: (id: number) => request<unknown>('DELETE', `/api/presets/${id}`),
   estimateExport: (id: number, s: ExportSettings) =>
     request<ExportEstimate>('POST', `/api/clips/${id}/export/estimate`, s),
   startExport: (id: number, s: ExportSettings) => request<{ queued: number }>('POST', `/api/clips/${id}/export`, s),
@@ -366,12 +374,14 @@ export const api = {
   deletePerson: (id: number) => request<unknown>('DELETE', `/api/people/${id}`),
   mergePerson: (id: number, into: number) => request<Person>('POST', `/api/people/${id}/merge`, { into }),
   tags: () => getJson<Tag[]>('/api/tags'),
+  createTag: (name: string) => request<Tag>('POST', '/api/tags', { name }),
   renameTag: (id: number, name: string) => request<Tag>('PATCH', `/api/tags/${id}`, { name }),
   deleteTag: (id: number) => request<unknown>('DELETE', `/api/tags/${id}`),
   mergeTag: (id: number, into: number) => request<Tag>('POST', `/api/tags/${id}/merge`, { into }),
   sources: () => getJson<Source[]>('/api/sources'),
   addSource: (path: string) => request<unknown>('POST', '/api/sources', { path }),
   pickSource: () => request<{ added: boolean }>('POST', '/api/sources/pick', {}),
+  setAutoImport: (id: number, autoImport: boolean) => request<unknown>('PATCH', `/api/sources/${id}`, { autoImport }),
   removeSource: (id: number) => request<unknown>('DELETE', `/api/sources/${id}`),
   inbox: () => getJson<InboxEntry[]>('/api/inbox'),
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),

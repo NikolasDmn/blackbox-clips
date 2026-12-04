@@ -1,8 +1,10 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
-  import { bytes, channels, codec, date, duration, explainError } from '../lib/format';
+  import { bytes, date, duration, explainError } from '../lib/format';
   import BulkBar from '../lib/BulkBar.svelte';
   import ClipEditor from '../lib/ClipEditor.svelte';
+  import ClipFacts from '../lib/ClipFacts.svelte';
+  import ContextMenu, { type MenuItem } from '../lib/ContextMenu.svelte';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import PanelToggle from '../lib/PanelToggle.svelte';
@@ -10,7 +12,7 @@
   import { store } from '../lib/store.svelte';
 
   let detail = $state<ClipDetail | null>(null);
-  let removing = $state<ClipDetail | null>(null);
+  let removing = $state<{ id: number; name: string } | null>(null);
   let removeError = $state('');
 
   async function remove() {
@@ -77,6 +79,40 @@
       () => (detail = null),
     );
   });
+
+  // Right-click on a card: the everyday actions for that clip.
+  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  function clipMenu(e: MouseEvent, c: (typeof store.clips)[number]) {
+    e.preventDefault();
+    if (!picked.has(c.id)) {
+      picked = new Set();
+      store.selected = c.id;
+    }
+    const items: MenuItem[] = [
+      { label: 'Open', onclick: () => store.openClip(c.id), disabled: !c.cacheReady },
+      {
+        label: c.favourite ? 'Remove from favourites' : 'Add to favourites',
+        onclick: () => void api.updateClip(c.id, { favourite: !c.favourite }),
+      },
+      {
+        label: 'Export…',
+        onclick: () => store.openClip(c.id, { export: true }),
+        disabled: !c.cacheReady || c.fileMissing,
+      },
+    ];
+    if (store.library?.canReveal)
+      items.push({
+        label: 'Show in folder',
+        onclick: () => void api.reveal({ target: 'clip', id: c.id }),
+        disabled: c.fileMissing,
+      });
+    items.push({
+      label: 'Remove from library…',
+      onclick: () => ((removing = { id: c.id, name: c.name }), (removeError = '')),
+      danger: true,
+    });
+    menu = { x: e.clientX, y: e.clientY, items };
+  }
 
   // Several clips can be picked with Ctrl or Shift for bulk actions. A plain
   // click picks one and shows it in Details.
@@ -240,10 +276,6 @@
         <BulkBar ids={[...picked]} onclear={() => (picked = new Set())} />
       {/if}
 
-      {#if store.error}
-        <div class="error mono">{store.error}</div>
-      {/if}
-
       {#if store.clipsLoaded && store.clips.length === 0 && (filtered || f.favourite || f.game !== null)}
         <div class="empty">
           <p>No clips match.</p>
@@ -263,6 +295,7 @@
               class:selected={store.selected === c.id || picked.has(c.id)}
               onclick={(e) => pick(e, c.id)}
               ondblclick={() => store.openClip(c.id)}
+              oncontextmenu={(e) => clipMenu(e, c)}
               onkeydown={(e) => e.key === 'Enter' && store.openClip(c.id)}
               aria-pressed={store.selected === c.id || picked.has(c.id)}
             >
@@ -301,29 +334,7 @@
               <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
             </div>
             <ClipEditor clip={detail} />
-            <div class="muted small">Recorded {date(detail.recordedAt ?? detail.addedAt)}</div>
-            <div class="mono tech">
-              {detail.width}×{detail.height} · {detail.fps ? Math.round(detail.fps) : '–'} fps · {codec(
-                detail.videoCodec,
-              )} · {bytes(detail.sizeBytes)}
-            </div>
-            <div>
-              <div class="heading">Audio tracks</div>
-              {#each detail.tracks as t (t.idx)}
-                <div class="track"><span>{t.label}</span><span class="muted">{channels(t.channels)}</span></div>
-              {/each}
-            </div>
-            <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-            {#if detail.fileMissing}
-              <div class="prep-error small">
-                The file is missing from the library folder. If you still have the original, import it again from the
-                Inbox to put it back. Until then it can play but not export.
-              </div>
-            {:else if store.library?.canReveal}
-              <button class="small" onclick={() => detail && void api.reveal({ target: 'clip', id: detail.id })}>
-                Show in folder
-              </button>
-            {/if}
+            <ClipFacts clip={detail} />
             {#if !detail.cacheReady && detail.prepError}
               <div class="prep-error small" title={detail.prepError}>
                 Couldn't prepare this clip for playback. {explainError(detail.prepError)}
@@ -361,6 +372,10 @@
     <span>{bytes(store.library?.sizeBytes ?? 0)}</span>
   </footer>
 </div>
+
+{#if menu}
+  <ContextMenu x={menu.x} y={menu.y} items={menu.items} onclose={() => (menu = null)} />
+{/if}
 
 {#if removing}
   {@const r = removing}
@@ -434,9 +449,6 @@
     letter-spacing: 0.8px;
     text-transform: uppercase;
     padding: 0 10px 6px;
-  }
-  .details .heading {
-    padding: 0 0 6px;
   }
   .item {
     display: flex;
@@ -610,6 +622,10 @@
     background: #1d1e20;
     border: 1px solid #242527;
     border-radius: var(--radius);
+    /* Cards far off screen skip layout and paint, so a library of
+       thousands of clips stays quick without a windowed grid. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 240px;
   }
   .card:hover {
     border-color: var(--line-strong);
@@ -696,29 +712,6 @@
     border-radius: var(--radius);
     background: #17181a;
     overflow: hidden;
-  }
-  .tech {
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .track {
-    display: flex;
-    justify-content: space-between;
-    padding: 5px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
-  }
-  .path {
-    color: var(--muted);
-    font-size: 11px;
-    word-break: break-all;
-  }
-  .error {
-    padding: 8px 12px;
-    border: 1px solid var(--bad);
-    border-radius: var(--radius);
-    color: var(--bad);
-    font-size: 12px;
   }
   footer {
     height: 28px;

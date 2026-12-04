@@ -10,14 +10,20 @@
   {#if back}
     <a class="button" href="#/">‹ Library</a>
   {/if}
-  <a class="brand" href="#/" aria-label="Blackbox Clips library">
+  {#snippet brand()}
     <span class="logo">
       <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
         <path d="M3 1.5v11l9-5.5z" fill="#0b0c0d" />
       </svg>
     </span>
     <span class="name">Blackbox Clips</span>
-  </a>
+  {/snippet}
+  <!-- With a back button, the brand is not a second way home. -->
+  {#if back}
+    <span class="brand">{@render brand()}</span>
+  {:else}
+    <a class="brand" href="#/" aria-label="Blackbox Clips library">{@render brand()}</a>
+  {/if}
   {#if !back}
     <nav class="tabs" aria-label="Views">
       <a href="#/" class:on={tab === 'library'} aria-current={tab === 'library' ? 'page' : undefined}>Library</a>
@@ -53,8 +59,39 @@
     <a class="button primary" href="#/inbox">Inbox · {store.newCount}</a>
   {/if}
 </header>
+{#if store.error}
+  <div class="lost" role="alert">
+    <span>Lost connection to the Blackbox core. Changes may not show until it is back.</span>
+    <span class="mono why" title={store.error}>{store.error}</span>
+    <button class="small" onclick={() => void store.refreshAll()}>Try again</button>
+  </div>
+{/if}
 
 <style>
+  .lost {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin: 0 24px 8px;
+    padding: 6px 12px;
+    border: 1px solid var(--bad);
+    border-radius: var(--radius);
+    color: var(--bad);
+    font-size: 13px;
+  }
+  .lost .why {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .lost button {
+    font-size: 12px;
+    padding: 1px 8px;
+  }
   header {
     height: 64px;
     flex: none;

@@ -385,12 +385,16 @@ pub fn delete_tag(c: &Connection, id: i64) -> OrgResult<()> {
     Ok(())
 }
 
-/// Replace the tags on a clip. Unknown tags are created, and tags no clip
-/// uses any more are dropped so autocomplete stays clean.
+/// Replace the tags on a clip. Unknown tags are created, and tags this
+/// clip dropped that no clip uses any more are removed.
 pub fn set_clip_tags(c: &Connection, clip_id: i64, names: &[String]) -> OrgResult<()> {
     clip_exists(c, clip_id)?;
     let names = clean_names(names)?;
     let tx = c.unchecked_transaction()?;
+    let before: Vec<i64> = tx
+        .prepare("select tag_id from clip_tag where clip_id = ?1")?
+        .query_map([clip_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
     tx.execute("delete from clip_tag where clip_id = ?1", [clip_id])?;
     for n in &names {
         let id = match find_tag(&tx, n)? {
@@ -402,10 +406,14 @@ pub fn set_clip_tags(c: &Connection, clip_id: i64, names: &[String]) -> OrgResul
             [clip_id, id],
         )?;
     }
-    tx.execute(
-        "delete from tag where id not in (select tag_id from clip_tag)",
-        [],
-    )?;
+    // A tag this clip just let go of and no other clip uses goes, so
+    // autocomplete stays clean. Tags made in Organize stay until used.
+    for id in before {
+        tx.execute(
+            "delete from tag where id = ?1 and id not in (select tag_id from clip_tag)",
+            [id],
+        )?;
+    }
     tx.commit()?;
     Ok(())
 }

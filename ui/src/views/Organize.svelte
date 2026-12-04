@@ -10,6 +10,7 @@
   let message = $state('');
   let confirming = $state<string | null>(null);
   let newPerson = $state('');
+  let newTag = $state('');
 
   async function run(f: () => Promise<unknown>, done = '') {
     try {
@@ -177,6 +178,17 @@
         <section class="panel">
           <span class="title">Tags</span>
           <div class="scroll">
+            <form
+              class="add"
+              onsubmit={(e) => {
+                e.preventDefault();
+                const n = newTag;
+                if (n.trim()) void run(() => api.createTag(n)).then(() => (newTag = ''));
+              }}
+            >
+              <input type="text" bind:value={newTag} placeholder="New tag" aria-label="New tag" />
+              <button type="submit" disabled={!newTag.trim()}>Add</button>
+            </form>
             <table>
               <thead>
                 <tr><th>Name</th><th class="num">Clips</th><th>Merge into</th><th></th></tr>
@@ -217,7 +229,7 @@
                     </td>
                   </tr>
                 {:else}
-                  <tr><td colspan="4" class="muted empty">Tags appear here once a clip has one.</td></tr>
+                  <tr><td colspan="4" class="muted empty">No tags yet. Add one here or on a clip.</td></tr>
                 {/each}
               </tbody>
             </table>

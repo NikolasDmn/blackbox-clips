@@ -63,6 +63,40 @@ pub trait Desktop: Send + Sync {
     fn copy_file(&self, path: &std::path::Path) -> Result<(), String>;
 }
 
+/// Finished jobs are kept this long for the Jobs panel.
+const KEEP_JOBS_DAYS: i64 = 30;
+/// The timing log is cut back to its newest half past this size.
+const MAX_LOG_BYTES: u64 = 1_000_000;
+
+/// Keep the database and logs from growing forever.
+fn prune(conn: &Connection, library: &Library) {
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(KEEP_JOBS_DAYS);
+    let _ = conn.execute(
+        "delete from job where state in ('done', 'failed', 'cancelled') and updated_at < ?1",
+        [cutoff.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
+    );
+    let log = library.logs_dir().join("timing.log");
+    if std::fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+        if let Ok(text) = std::fs::read_to_string(&log) {
+            let half = text.len() / 2;
+            let cut = text.as_bytes()[half..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(text.len(), |i| half + i + 1);
+            let _ = std::fs::write(&log, &text[cut..]);
+        }
+    }
+}
+
+/// A watched folder.
+#[derive(Debug, Clone)]
+pub struct SourceRow {
+    pub id: i64,
+    pub path: PathBuf,
+    /// Import new files without asking.
+    pub auto_import: bool,
+}
+
 pub fn now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
@@ -85,6 +119,7 @@ impl Core {
                 let _ = std::fs::remove_file(e.path());
             }
         }
+        prune(&conn, &library);
         // A user-chosen ffmpeg folder wins over the bundled tools.
         let tools = crate::settings::tools_override(&crate::settings::load(&conn)).unwrap_or(tools);
         let (events, _) = broadcast::channel(64);
@@ -150,6 +185,21 @@ impl Core {
         })
         .ok()
         .flatten()
+    }
+
+    pub fn sources(&self) -> Vec<SourceRow> {
+        self.db(|c| {
+            c.prepare("select id, path, auto_import from source order by path")?
+                .query_map([], |r| {
+                    Ok(SourceRow {
+                        id: r.get(0)?,
+                        path: PathBuf::from(r.get::<_, String>(1)?),
+                        auto_import: r.get(2)?,
+                    })
+                })?
+                .collect()
+        })
+        .unwrap_or_default()
     }
 
     pub fn source_paths(&self) -> Vec<(i64, PathBuf)> {

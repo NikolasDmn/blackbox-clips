@@ -5,7 +5,7 @@
 //! listed only once it has stopped changing, and is matched against the
 //! library by content hash, not by name.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -14,7 +14,8 @@ use notify::{RecursiveMode, Watcher};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
 
-use crate::app::{Core, Event};
+use crate::app::{Core, Event, SourceRow};
+use crate::media;
 
 pub const UNSORTED: &str = "Unsorted";
 pub const VIDEO_EXTS: &[&str] = &["mp4", "mkv", "mov", "webm", "avi", "m4v", "flv", "ts"];
@@ -47,6 +48,7 @@ pub struct InboxEntry {
     pub game: String,
     pub size: u64,
     pub mtime_ms: i64,
+    pub duration_ms: Option<i64>,
     pub status: Status,
     pub error: Option<String>,
 }
@@ -88,7 +90,10 @@ pub fn scan_source(root: &Path) -> Vec<Found> {
                     continue;
                 }
                 stack.push((path, Some(game.clone().unwrap_or(name))));
-            } else if meta.is_file() && is_video(&path) {
+            } else if meta.is_file()
+                && is_video(&path)
+                && !e.file_name().to_string_lossy().starts_with('.')
+            {
                 out.push(Found {
                     path,
                     game: game.clone().unwrap_or_else(|| UNSORTED.into()),
@@ -111,11 +116,13 @@ fn is_stable(f: &Found, now_ms: i64) -> bool {
 const RETRY_AFTER_MS: i64 = 15_000;
 
 /// What we know about a file whose size and mtime have not changed.
+#[derive(Clone)]
 struct Cached {
     hash: Option<String>,
     error: Option<String>,
     import_error: Option<String>,
     failed_at_ms: Option<i64>,
+    duration_ms: Option<i64>,
 }
 
 impl Cached {
@@ -132,7 +139,7 @@ fn cached(core: &Core, f: &Found) -> Option<Cached> {
     let path = f.path.to_string_lossy();
     core.db(|c| {
         c.query_row(
-            "select hash, error, import_error, failed_at_ms from inbox_file
+            "select hash, error, import_error, failed_at_ms, duration_ms from inbox_file
              where path = ?1 and size = ?2 and mtime_ms = ?3",
             params![path, f.size as i64, f.mtime_ms],
             |r| {
@@ -141,6 +148,7 @@ fn cached(core: &Core, f: &Found) -> Option<Cached> {
                     error: r.get(1)?,
                     import_error: r.get(2)?,
                     failed_at_ms: r.get(3)?,
+                    duration_ms: r.get(4)?,
                 })
             },
         )
@@ -148,6 +156,105 @@ fn cached(core: &Core, f: &Found) -> Option<Cached> {
     })
     .ok()
     .flatten()
+}
+
+/// What the inbox needs from the database, read in a few queries instead of
+/// several per file.
+#[derive(Default)]
+struct Known {
+    /// path to (size, mtime, what we know)
+    files: HashMap<String, (i64, i64, Cached)>,
+    /// content hash (and pre-bake hash) to whether the library file is gone
+    in_library: HashMap<String, bool>,
+    dismissed: HashSet<String>,
+    importing: HashSet<String>,
+}
+
+impl Known {
+    fn load(core: &Core) -> Known {
+        let mut k = Known {
+            importing: crate::jobs::pending_imports(core).into_iter().collect(),
+            ..Known::default()
+        };
+        let _ = core.db(|c| {
+            let mut st = c.prepare(
+                "select path, size, mtime_ms, hash, error, import_error, failed_at_ms, duration_ms
+                 from inbox_file",
+            )?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    Cached {
+                        hash: r.get(3)?,
+                        error: r.get(4)?,
+                        import_error: r.get(5)?,
+                        failed_at_ms: r.get(6)?,
+                        duration_ms: r.get(7)?,
+                    },
+                ))
+            })?;
+            for (path, size, mtime, c) in rows.flatten() {
+                k.files.insert(path, (size, mtime, c));
+            }
+            let mut st = c.prepare("select content_hash, original_hash, file_missing from clip")?;
+            let rows = st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?;
+            for (hash, original, missing) in rows.flatten() {
+                k.in_library.insert(hash, missing);
+                if let Some(o) = original {
+                    k.in_library.entry(o).or_insert(missing);
+                }
+            }
+            let mut st = c.prepare("select hash from dismissed")?;
+            k.dismissed = st.query_map([], |r| r.get(0))?.flatten().collect();
+            Ok::<_, rusqlite::Error>(())
+        });
+        k
+    }
+
+    fn get(&self, f: &Found) -> Option<&Cached> {
+        let (size, mtime, c) = self.files.get(f.path.to_string_lossy().as_ref())?;
+        (*size == f.size as i64 && *mtime == f.mtime_ms).then_some(c)
+    }
+
+    fn status(&self, f: &Found, now_ms: i64) -> (Status, Option<String>) {
+        if self.importing.contains(f.path.to_string_lossy().as_ref()) {
+            return (Status::Importing, None);
+        }
+        if !is_stable(f, now_ms) {
+            return (Status::Recording, None);
+        }
+        match self.get(f) {
+            None => (Status::Checking, None),
+            Some(Cached {
+                hash: None, error, ..
+            }) => (Status::Error, error.clone()),
+            Some(Cached {
+                hash: Some(hash), ..
+            }) if self.in_library.contains_key(hash) => {
+                if self.in_library[hash] {
+                    (Status::Missing, None)
+                } else {
+                    (Status::Imported, None)
+                }
+            }
+            Some(Cached {
+                hash: Some(hash), ..
+            }) if self.dismissed.contains(hash) => (Status::Ignored, None),
+            Some(Cached {
+                import_error: Some(err),
+                ..
+            }) => (Status::Error, Some(err.clone())),
+            Some(_) => (Status::New, None),
+        }
+    }
 }
 
 /// The hash of a source file from the last scan, if the file has not
@@ -163,23 +270,37 @@ pub fn known_hash(core: &Core, path: &Path) -> Option<String> {
     cached(core, &f)?.hash
 }
 
+/// Read a file's length, and catch a damaged file before anyone tries to
+/// import it. A length of 0 means unknown.
+async fn probe(core: &Core, path: &Path) -> (i64, Option<String>) {
+    match media::probe(&core.tools, path).await {
+        Ok(info) => (info.duration_ms.unwrap_or(0), None),
+        Err(e) => (0, Some(format!("not a playable video: {e}"))),
+    }
+}
+
+/// Publish the inbox at most this often while hashing a big folder.
+const PUBLISH_EVERY: Duration = Duration::from_millis(500);
+
 /// Scan every source, hash new stable files, and publish the inbox.
 pub async fn refresh(core: &Arc<Core>) -> bool {
-    let sources = core.source_paths();
+    let sources = core.sources();
     let found: Vec<Found> = {
-        let roots: Vec<PathBuf> = sources.into_iter().map(|(_, p)| p).collect();
+        let roots: Vec<PathBuf> = sources.iter().map(|s| s.path.clone()).collect();
         tokio::task::spawn_blocking(move || roots.iter().flat_map(|r| scan_source(r)).collect())
             .await
             .unwrap_or_default()
     };
     let now_ms = millis(SystemTime::now());
+    let mut known = Known::load(core);
 
     // Hash stable files we have not seen, one at a time, publishing as we go
     // so large folders fill in gradually.
-    publish(core, &found, now_ms);
+    publish(core, &found, now_ms, &known);
+    let mut published = std::time::Instant::now();
     let mut retry_pending = false;
     for f in found.iter().filter(|f| is_stable(f, now_ms)) {
-        match cached(core, f) {
+        match known.get(f) {
             None => {}
             Some(c) if c.hash.is_none() => {
                 if !c.retry_due(now_ms) {
@@ -187,77 +308,160 @@ pub async fn refresh(core: &Arc<Core>) -> bool {
                     continue;
                 }
             }
+            // Hashed by an older version that did not read the length.
+            Some(c) if c.duration_ms.is_none() && c.import_error.is_none() => {
+                let (duration, error) = probe(core, &f.path).await;
+                let p = f.path.to_string_lossy().into_owned();
+                let _ = core.db(|db| {
+                    db.execute(
+                        "update inbox_file set duration_ms = ?2, import_error = ?3 where path = ?1",
+                        params![p, duration, error],
+                    )
+                });
+                if let Some((_, _, c)) = known.files.get_mut(&p) {
+                    c.duration_ms = Some(duration);
+                    c.import_error = error;
+                }
+                continue;
+            }
             Some(_) => continue,
         }
         let path = f.path.clone();
         let res = tokio::task::spawn_blocking(move || crate::copy::hash_file(&path))
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
-        let (hash, error, failed_at) = match res {
-            Ok(h) => (Some(h), None, None),
+        let mut c = Cached {
+            hash: None,
+            error: None,
+            import_error: None,
+            failed_at_ms: None,
+            duration_ms: None,
+        };
+        match res {
+            Ok(h) => {
+                c.hash = Some(h);
+                let (duration, error) = probe(core, &f.path).await;
+                c.duration_ms = Some(duration);
+                c.import_error = error;
+            }
             Err(e) => {
                 retry_pending = true;
-                (None, Some(e.to_string()), Some(millis(SystemTime::now())))
+                c.error = Some(e.to_string());
+                c.failed_at_ms = Some(millis(SystemTime::now()));
             }
-        };
+        }
         let p = f.path.to_string_lossy().into_owned();
-        let _ = core.db(|c| {
-            c.execute(
-                "insert or replace into inbox_file (path, size, mtime_ms, hash, error, failed_at_ms)
-                 values (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![p, f.size as i64, f.mtime_ms, hash, error, failed_at],
+        let _ = core.db(|db| {
+            db.execute(
+                "insert or replace into inbox_file
+                   (path, size, mtime_ms, hash, error, failed_at_ms, import_error, duration_ms)
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    p,
+                    f.size as i64,
+                    f.mtime_ms,
+                    c.hash,
+                    c.error,
+                    c.failed_at_ms,
+                    c.import_error,
+                    c.duration_ms
+                ],
             )
         });
-        publish(core, &found, now_ms);
+        known.files.insert(p, (f.size as i64, f.mtime_ms, c));
+        if published.elapsed() >= PUBLISH_EVERY {
+            publish(core, &found, now_ms, &known);
+            published = std::time::Instant::now();
+        }
     }
+    publish(core, &found, now_ms, &known);
+    auto_import(core, &sources, &found, now_ms, &known);
+    forget_gone(core, &sources, &found, &known);
     retry_pending || found.iter().any(|f| !is_stable(f, now_ms))
 }
 
-fn publish(core: &Core, found: &[Found], now_ms: i64) {
-    let importing: HashSet<String> = crate::jobs::pending_imports(core).into_iter().collect();
+/// Queue new files from folders set to import on their own. Originals are
+/// never deleted this way.
+fn auto_import(core: &Core, sources: &[SourceRow], found: &[Found], now_ms: i64, known: &Known) {
+    let auto: Vec<&Path> = sources
+        .iter()
+        .filter(|s| s.auto_import)
+        .map(|s| s.path.as_path())
+        .collect();
+    if auto.is_empty() {
+        return;
+    }
+    let mut queued = false;
+    for f in found {
+        if !auto.iter().any(|root| f.path.starts_with(root)) {
+            continue;
+        }
+        if known.status(f, now_ms).0 != Status::New {
+            continue;
+        }
+        let path = f.path.to_string_lossy().into_owned();
+        let job = crate::jobs::JobKind::Import {
+            path,
+            game: f.game.clone(),
+            delete_original: false,
+            uploaded: false,
+        };
+        queued |= crate::jobs::enqueue(core, &job).is_ok();
+    }
+    if queued {
+        core.emit(Event::Inbox);
+    }
+}
+
+/// Drop remembered files that are gone from a folder that is still there.
+/// Folders on an unplugged drive keep theirs, so plugging it back in does not
+/// hash everything again.
+fn forget_gone(core: &Core, sources: &[SourceRow], found: &[Found], known: &Known) {
+    let seen: HashSet<String> = found
+        .iter()
+        .map(|f| f.path.to_string_lossy().into_owned())
+        .collect();
+    let gone: Vec<&String> = known
+        .files
+        .keys()
+        .filter(|p| !seen.contains(*p))
+        .filter(|p| {
+            let p = Path::new(p);
+            match sources.iter().find(|s| p.starts_with(&s.path)) {
+                Some(s) => s.path.is_dir(),
+                // No longer under any watched folder.
+                None => true,
+            }
+        })
+        .collect();
+    if gone.is_empty() {
+        return;
+    }
+    let _ = core.db(|c| {
+        let tx = c.unchecked_transaction()?;
+        for p in gone {
+            tx.execute("delete from inbox_file where path = ?1", [p])?;
+        }
+        tx.commit()
+    });
+}
+
+fn publish(core: &Core, found: &[Found], now_ms: i64, known: &Known) {
     let entries = found
         .iter()
         .map(|f| {
-            let path = f.path.to_string_lossy().into_owned();
-            let (status, error) = if importing.contains(&path) {
-                (Status::Importing, None)
-            } else if !is_stable(f, now_ms) {
-                (Status::Recording, None)
-            } else {
-                match cached(core, f) {
-                    None => (Status::Checking, None),
-                    Some(Cached {
-                        hash: None, error, ..
-                    }) => (Status::Error, error),
-                    Some(Cached {
-                        hash: Some(hash), ..
-                    }) if core.clip_with_hash(&hash).is_some() => {
-                        if core.clip_file_missing(&hash) {
-                            (Status::Missing, None)
-                        } else {
-                            (Status::Imported, None)
-                        }
-                    }
-                    Some(Cached {
-                        hash: Some(hash), ..
-                    }) if core.is_dismissed(&hash) => (Status::Ignored, None),
-                    Some(Cached {
-                        import_error: Some(err),
-                        ..
-                    }) => (Status::Error, Some(err)),
-                    Some(_) => (Status::New, None),
-                }
-            };
+            let (status, error) = known.status(f, now_ms);
             InboxEntry {
                 name: f
                     .path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default(),
-                path,
+                path: f.path.to_string_lossy().into_owned(),
                 game: f.game.clone(),
                 size: f.size,
                 mtime_ms: f.mtime_ms,
+                duration_ms: known.get(f).and_then(|c| c.duration_ms).filter(|&d| d > 0),
                 status,
                 error,
             }
@@ -379,6 +583,7 @@ mod tests {
             "notes.txt",
             "Valorant/thumb.jpg",
             ".hidden/d.mp4",
+            "Valorant/._a.mp4",
         ] {
             let path = root.join(p);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -421,6 +626,7 @@ mod tests {
             error: None,
             import_error: None,
             failed_at_ms: failed,
+            duration_ms: None,
         };
         assert!(!c(None, Some(100_000)).retry_due(100_000 + RETRY_AFTER_MS - 1));
         assert!(c(None, Some(100_000)).retry_due(100_000 + RETRY_AFTER_MS));

@@ -9,10 +9,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::WindowEvent;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
+
+/// Set once the tray icon exists; closing the window then hides it.
+static IN_TRAY: AtomicBool = AtomicBool::new(false);
 
 /// Passed by the sign-in entry: start with the window hidden in the tray.
 const BACKGROUND: &str = "--background";
@@ -248,10 +253,30 @@ fn main() {
                 // the UI uploads them the same way as in a browser.
                 .disable_drag_drop_handler()
                 .build()?;
-            if background {
-                tray(app)?;
+            // With start at sign-in on, the app lives in the tray however it
+            // was started, and closing the window keeps it there. Off, there
+            // is no tray and closing quits. A tray that can't be made (some
+            // Linux desktops) means closing quits too.
+            if wanted || background {
+                match tray(app) {
+                    Ok(()) => IN_TRAY.store(true, Ordering::Relaxed),
+                    Err(e) => {
+                        eprintln!("no tray icon: {e}");
+                        if let Some(w) = app.get_webview_window("main") {
+                            let _ = w.show();
+                        }
+                    }
+                }
             }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" && IN_TRAY.load(Ordering::Relaxed) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
         })
         .run(tauri::generate_context!())
         .expect("error while running Blackbox Clips");

@@ -17,6 +17,7 @@
   import { MultiTrackPlayer } from '../lib/player/MultiTrackPlayer';
   import * as seg from '../lib/segments';
   import PanelToggle from '../lib/PanelToggle.svelte';
+  import ClipFacts from '../lib/ClipFacts.svelte';
   import { prefs } from '../lib/prefs.svelte';
   import { History } from '../lib/history';
   import * as tl from '../lib/timeline';
@@ -163,6 +164,10 @@
       muted = detail.tracks.map((t) => t.muted);
       solo = detail.tracks.map(() => false);
       levels = detail.tracks.map(() => 0);
+      if (store.exportOnOpen) {
+        store.exportOnOpen = false;
+        if (!detail.fileMissing) void openExport();
+      }
       if (!detail.cacheReady) {
         // The details effect below loads the media once the cache is ready.
         waitingForCache = true;
@@ -291,6 +296,25 @@
   }
 
   const step = (ms: number) => seekMs(nowMs + ms);
+
+  // Viewing: speed, single frames, a full-window view, and the clips next to
+  // this one in the library's current order.
+  const RATES = [0.25, 0.5, 1, 1.5, 2];
+  let rate = $state(1);
+  function setRate(r: number) {
+    rate = r;
+    player?.setRate(r);
+  }
+  function frame(dir: -1 | 1) {
+    if (!player || !video) return;
+    if (!video.paused) player.pause();
+    step((dir * 1000) / (clip?.fps || 30));
+  }
+  let full = $state(false);
+  const order = $derived(store.clips.map((c) => c.id));
+  const at = $derived(order.indexOf(id));
+  const prevId = $derived(at > 0 ? order[at - 1] : null);
+  const nextId = $derived(at >= 0 && at < order.length - 1 ? order[at + 1] : null);
 
   // ---- mix
 
@@ -569,6 +593,12 @@
       if (i < gains.length) toggleMute(i);
     } else if (e.key === 'e' || e.key === 'E') {
       void openExport();
+    } else if (e.key === ',' || e.key === '.') {
+      frame(e.key === ',' ? -1 : 1);
+    } else if (e.key === 'f' || e.key === 'F') {
+      full = !full;
+    } else if (e.key === 'Escape' && full) {
+      full = false;
     }
   }
 </script>
@@ -580,7 +610,7 @@
 
   <div class="body">
     <main>
-      <div class="stage">
+      <div class="stage" class:full>
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
           bind:this={video}
@@ -607,6 +637,35 @@
         {:else if !ready}
           <div class="overlay muted mono">loading…</div>
         {/if}
+        {#if full}
+          <button class="exit-full" onclick={() => (full = false)}>Exit full view</button>
+        {/if}
+      </div>
+
+      <div class="viewbar">
+        <button class="small" onclick={() => prevId !== null && store.openClip(prevId)} disabled={prevId === null}>
+          ‹ Previous clip
+        </button>
+        <button class="small" onclick={() => nextId !== null && store.openClip(nextId)} disabled={nextId === null}>
+          Next clip ›
+        </button>
+        {#if at >= 0}<span class="muted small mono">{at + 1} of {order.length}</span>{/if}
+        <div class="grow"></div>
+        <button class="small" onclick={() => frame(-1)} disabled={!ready} title="Back one frame (comma)">
+          ‹ Frame
+        </button>
+        <button class="small" onclick={() => frame(1)} disabled={!ready} title="Forward one frame (full stop)">
+          Frame ›
+        </button>
+        <label class="small muted speed">
+          Speed
+          <select value={rate} onchange={(e) => setRate(Number(e.currentTarget.value))} disabled={!ready}>
+            {#each RATES as r (r)}<option value={r}>{r}×</option>{/each}
+          </select>
+        </label>
+        <button class="small" onclick={() => (full = true)} title="Fill the window with the video (F)">
+          Full view
+        </button>
       </div>
 
       <div class="transport">
@@ -779,6 +838,7 @@
         <div class="scroll">
           {#if clip}
             <ClipEditor {clip} />
+            <div class="facts"><ClipFacts {clip} /></div>
             <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
             {#if exports.length}
               <div class="exports">
@@ -979,6 +1039,58 @@
   }
   .overlay p {
     margin: 0;
+  }
+  .facts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 14px 0;
+  }
+  .stage.full {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    border: 0;
+    border-radius: 0;
+  }
+  .exit-full {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    font-size: 12px;
+    padding: 2px 10px;
+    opacity: 0.6;
+  }
+  .exit-full:hover {
+    opacity: 1;
+  }
+  .viewbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: -4px;
+  }
+  .viewbar .small {
+    font-size: 12px;
+  }
+  .viewbar button.small {
+    padding: 1px 8px;
+  }
+  .viewbar .grow {
+    flex: 1;
+  }
+  .speed {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .speed select {
+    font-size: 12px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    color: var(--text);
+    padding: 1px 4px;
   }
   .transport {
     display: flex;

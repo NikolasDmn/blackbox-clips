@@ -6,12 +6,12 @@
   let { onclose }: { onclose: () => void } = $props();
 
   const kindLabel = {
-    import: 'Import',
-    build_cache: 'Prepare playback',
-    waveforms: 'Waveforms',
-    export: 'Export',
-    bake: 'Bake',
-    move_library: 'Move library',
+    import: 'Importing',
+    build_cache: 'Preparing for playback',
+    waveforms: 'Building audio waveforms',
+    export: 'Exporting',
+    bake: 'Applying edits to the file',
+    move_library: 'Moving the library',
     unknown: 'Job',
   } as const;
 </script>
