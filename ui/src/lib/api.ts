@@ -103,6 +103,8 @@ export interface LibraryInfo {
   canRestart: boolean;
   /** Where the library will be after a restart, once it was changed. */
   pendingLocation: string | null;
+  /** Show in folder and Copy file work here (desktop app only). */
+  canReveal: boolean;
 }
 
 export interface Game {
@@ -203,6 +205,10 @@ export interface ExportEstimate {
   snapsToKeyframe: boolean;
   warning: QualityWarning | null;
 }
+
+/** A file or folder to show or copy, named by what it is. */
+export type FileTarget =
+  { target: 'clip'; id: number } | { target: 'export'; id: number } | { target: 'exports' } | { target: 'library' };
 
 export interface ExportRow {
   id: number;
@@ -369,6 +375,8 @@ export const api = {
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
   jobs: () => getJson<Job[]>('/api/jobs'),
   cancelJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/cancel`, {}),
+  reveal: (t: FileTarget) => request<unknown>('POST', '/api/files/reveal', t),
+  copyFile: (t: FileTarget) => request<unknown>('POST', '/api/files/copy', t),
   retryJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/retry`, {}),
   retryPrep: (id: number) => request<unknown>('POST', `/api/clips/${id}/prepare`, {}),
   timing: (name: string, ms: number) => request<unknown>('POST', '/api/timing', { name, ms }),

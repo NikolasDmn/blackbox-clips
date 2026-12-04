@@ -48,6 +48,19 @@ pub struct Core {
     /// Set once the library was copied or switched to another folder; the
     /// app uses it from the next start.
     pub relocated: Mutex<Option<PathBuf>>,
+    /// File manager and clipboard actions, set by the desktop shell.
+    pub desktop: std::sync::OnceLock<Arc<dyn Desktop>>,
+}
+
+/// Things only a desktop shell can do with files. Paths always come from the
+/// library or the database, never from a request.
+pub trait Desktop: Send + Sync {
+    /// Show a file selected in the system file manager.
+    fn reveal(&self, path: &std::path::Path) -> Result<(), String>;
+    /// Open a folder in the system file manager.
+    fn open_folder(&self, path: &std::path::Path) -> Result<(), String>;
+    /// Put a file on the clipboard, ready to paste into a chat or a folder.
+    fn copy_file(&self, path: &std::path::Path) -> Result<(), String>;
 }
 
 pub fn now() -> String {
@@ -88,6 +101,7 @@ impl Core {
             autostart: std::sync::OnceLock::new(),
             restart: std::sync::OnceLock::new(),
             relocated: Mutex::new(None),
+            desktop: std::sync::OnceLock::new(),
         }))
     }
 

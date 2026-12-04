@@ -256,6 +256,11 @@
             {/each}
           </div>
           <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
+          {#if store.library?.canReveal}
+            <button class="small" onclick={() => detail && void api.reveal({ target: 'clip', id: detail.id })}>
+              Show in folder
+            </button>
+          {/if}
           {#if !detail.cacheReady && detail.prepError}
             <div class="prep-error small" title={detail.prepError}>
               Couldn't prepare this clip for playback. {explainError(detail.prepError)}
@@ -280,7 +285,14 @@
     <span>{store.library?.clipCount ?? 0} clips</span>
     <span>{store.activeJobs} jobs running</span>
     <div class="grow"></div>
-    <span title="Library folder">{store.library?.root ?? ''}</span>
+    {#if store.library?.canReveal}
+      <button class="footlink" onclick={() => void api.reveal({ target: 'exports' })}>Exports folder</button>
+      <button class="footlink" title="Open the library folder" onclick={() => void api.reveal({ target: 'library' })}>
+        {store.library?.root ?? ''}
+      </button>
+    {:else}
+      <span title="Library folder">{store.library?.root ?? ''}</span>
+    {/if}
     <span>{bytes(store.library?.sizeBytes ?? 0)}</span>
   </footer>
 </div>
@@ -644,6 +656,17 @@
     border-top: 1px solid var(--line);
     color: var(--muted);
     font-size: 12px;
+  }
+  .footlink {
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+  }
+  .footlink:hover {
+    color: var(--text);
+    text-decoration: underline;
   }
   .visually-hidden {
     position: absolute;

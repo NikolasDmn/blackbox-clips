@@ -1393,3 +1393,84 @@ async fn a_clip_that_cannot_be_prepared_says_why_and_can_retry() {
     let res = send(&s, post("/api/clips/6/prepare", serde_json::json!({}))).await;
     assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }
+
+#[derive(Default)]
+struct FakeDesktop(std::sync::Mutex<Vec<String>>);
+
+impl blackbox_core::app::Desktop for FakeDesktop {
+    fn reveal(&self, path: &Path) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("reveal {}", path.display()));
+        Ok(())
+    }
+    fn open_folder(&self, path: &Path) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("open {}", path.display()));
+        Ok(())
+    }
+    fn copy_file(&self, path: &Path) -> Result<(), String> {
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("copy {}", path.display()));
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn file_actions_need_the_desktop_and_known_files() {
+    let s = setup();
+    let target = serde_json::json!({ "target": "exports" });
+    let res = send(&s, post("/api/files/reveal", target.clone())).await;
+    assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+
+    let fake = Arc::new(FakeDesktop::default());
+    let _ = s.core.desktop.set(fake.clone());
+    let info = json(send(&s, get("/api/library")).await).await;
+    assert_eq!(info["canReveal"], true);
+    let res = send(&s, post("/api/files/reveal", target)).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    let file = s.core.library.exports_dir().join("a.mp4");
+    std::fs::write(&file, b"x").unwrap();
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Game')", [])?;
+            c.execute(
+                "insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                 values (1, 1, 'c', 'clips/Game/c.mp4', 'h', 'now')",
+                [],
+            )?;
+            c.execute(
+                "insert into export (id, clip_id, file_path, created_at) values (3, 1, ?1, 'now')",
+                [file.to_string_lossy()],
+            )
+        })
+        .unwrap();
+    let res = send(
+        &s,
+        post(
+            "/api/files/copy",
+            serde_json::json!({ "target": "export", "id": 3 }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let res = send(
+        &s,
+        post(
+            "/api/files/copy",
+            serde_json::json!({ "target": "export", "id": 4 }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    let calls = fake.0.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].starts_with("open "));
+    assert_eq!(calls[1], format!("copy {}", file.display()));
+}

@@ -52,6 +52,15 @@
       () => {},
     );
 
+  async function fileAction(f: () => Promise<unknown>, done = '') {
+    try {
+      await f();
+      notice = done;
+    } catch (e) {
+      notice = e instanceof Error ? e.message : String(e);
+    }
+  }
+
   async function openExport() {
     // Exports read the saved cuts; make sure the latest ones are stored.
     clearTimeout(saveTimer);
@@ -583,13 +592,36 @@
             <div class="exports">
               <div class="heading">Exports</div>
               {#each exports as x (x.id)}
-                <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
-                  {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+                <div class="xrow">
+                  <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
+                    {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+                  </div>
+                  {#if x.exists && store.library?.canReveal}
+                    <button class="small" onclick={() => fileAction(() => api.reveal({ target: 'export', id: x.id }))}>
+                      Show
+                    </button>
+                    <button
+                      class="small"
+                      title="Copy the file, then paste it into a chat or a folder"
+                      onclick={() =>
+                        fileAction(
+                          () => api.copyFile({ target: 'export', id: x.id }),
+                          'Copied. Paste it into a chat or a folder.',
+                        )}
+                    >
+                      Copy
+                    </button>
+                  {/if}
                 </div>
               {/each}
               <div class="mono muted tiny" title={exports[0].filePath}>
                 in {exports[0].filePath.replace(/[\\/][^\\/]*$/, '')}
               </div>
+              {#if store.library?.canReveal}
+                <button class="small" onclick={() => fileAction(() => api.reveal({ target: 'exports' }))}>
+                  Open exports folder
+                </button>
+              {/if}
             </div>
           {/if}
         {/if}
@@ -930,6 +962,15 @@
     bottom: -2px;
     width: 1px;
     background: var(--text);
+  }
+  .xrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .xrow .xpath {
+    flex: 1;
+    min-width: 0;
   }
   .exports {
     margin-top: 16px;

@@ -117,6 +117,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/prepare", post(retry_prep))
         .route("/api/events", get(events))
         .route("/api/timing", post(timing))
+        .route("/api/files/reveal", post(reveal))
+        .route("/api/files/copy", post(copy_file))
         .with_state(core.clone())
         .merge(media)
         .layer(middleware::from_fn_with_state(
@@ -263,6 +265,8 @@ struct LibraryInfo {
     can_restart: bool,
     /// Where the library will be after a restart, once it was changed.
     pending_location: Option<String>,
+    /// Show in folder and copy file work here.
+    can_reveal: bool,
 }
 
 async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
@@ -287,6 +291,7 @@ async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
             .unwrap()
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned()),
+        can_reveal: core.desktop.get().is_some(),
     }))
 }
 
@@ -1132,6 +1137,89 @@ async fn events(
         Some(Ok(SseEvent::default().event(name).data(name)))
     });
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+/// A file or folder the UI wants shown or copied, by what it is rather than
+/// by path.
+#[derive(Deserialize)]
+#[serde(tag = "target", rename_all = "camelCase")]
+enum FileTarget {
+    Clip { id: i64 },
+    Export { id: i64 },
+    Exports,
+    Library,
+}
+
+fn target_path(core: &Core, t: &FileTarget) -> Result<(PathBuf, bool), ApiError> {
+    let missing = || ApiError(StatusCode::NOT_FOUND, "the file is gone".into());
+    let (path, is_file) = match t {
+        FileTarget::Clip { id } => {
+            let rel: Option<String> = core.db(|c| {
+                c.query_row("select file_path from clip where id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+            })?;
+            (core.library.resolve(&rel.ok_or_else(missing)?), true)
+        }
+        FileTarget::Export { id } => {
+            let p: Option<String> = core.db(|c| {
+                c.query_row("select file_path from export where id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()
+            })?;
+            (PathBuf::from(p.ok_or_else(missing)?), true)
+        }
+        FileTarget::Exports => (core.library.exports_dir(), false),
+        FileTarget::Library => (core.library.root.clone(), false),
+    };
+    if (is_file && !path.is_file()) || (!is_file && !path.is_dir()) {
+        return Err(missing());
+    }
+    Ok((path, is_file))
+}
+
+fn desktop(core: &Core) -> Result<Arc<dyn crate::app::Desktop>, ApiError> {
+    core.desktop.get().cloned().ok_or(ApiError(
+        StatusCode::NOT_IMPLEMENTED,
+        "only the desktop app can do this".into(),
+    ))
+}
+
+async fn reveal(
+    State(core): State<AppState>,
+    Json(t): Json<FileTarget>,
+) -> ApiResult<serde_json::Value> {
+    let d = desktop(&core)?;
+    let (path, is_file) = target_path(&core, &t)?;
+    let res = tokio::task::spawn_blocking(move || {
+        if is_file {
+            d.reveal(&path)
+        } else {
+            d.open_folder(&path)
+        }
+    })
+    .await
+    .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    res.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn copy_file(
+    State(core): State<AppState>,
+    Json(t): Json<FileTarget>,
+) -> ApiResult<serde_json::Value> {
+    let d = desktop(&core)?;
+    let (path, is_file) = target_path(&core, &t)?;
+    if !is_file {
+        return Err(bad("only a file can be copied"));
+    }
+    tokio::task::spawn_blocking(move || d.copy_file(&path))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

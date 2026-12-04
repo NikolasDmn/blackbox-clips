@@ -55,6 +55,34 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// File manager and clipboard actions for the core.
+struct DesktopFiles {
+    /// On Linux the clipboard only holds data while its owner lives.
+    clipboard: std::sync::Mutex<Option<arboard::Clipboard>>,
+}
+
+impl blackbox_core::app::Desktop for DesktopFiles {
+    fn reveal(&self, path: &std::path::Path) -> Result<(), String> {
+        tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+    }
+
+    fn open_folder(&self, path: &std::path::Path) -> Result<(), String> {
+        tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
+    }
+
+    fn copy_file(&self, path: &std::path::Path) -> Result<(), String> {
+        let mut slot = self.clipboard.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(arboard::Clipboard::new().map_err(|e| e.to_string())?);
+        }
+        slot.as_mut()
+            .expect("clipboard set above")
+            .set()
+            .file_list(&[path])
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -171,6 +199,9 @@ fn main() {
             }
             let restart_handle = app.handle().clone();
             let _ = core.restart.set(Arc::new(move || restart_handle.restart()));
+            let _ = core.desktop.set(Arc::new(DesktopFiles {
+                clipboard: std::sync::Mutex::new(None),
+            }));
             let _ = core.autostart.set(Arc::new(move |on| {
                 let l = handle.autolaunch();
                 if on { l.enable() } else { l.disable() }.map_err(|e| e.to_string())
