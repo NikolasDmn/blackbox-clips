@@ -387,6 +387,40 @@
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let pendingSave: (() => Promise<void>) | null = null;
 
+  // Track names: double-click a name, or use the pencil, to change it.
+  let naming = $state<{ idx: number; label: string; wholeGame: boolean } | null>(null);
+  let nameError = $state('');
+
+  function startNaming(idx: number, label: string) {
+    naming = { idx, label, wholeGame: false };
+    nameError = '';
+  }
+
+  async function saveName() {
+    if (!clip || !naming) return;
+    const n = naming;
+    try {
+      const r = await api.renameTrack(clip.id, n.idx, n.label, n.wholeGame);
+      const t = clip.tracks.find((x) => x.idx === n.idx);
+      if (t) t.label = n.label.trim();
+      naming = null;
+      if (n.wholeGame && r.changed > 1) notice = `Renamed in ${r.changed} ${clip.game} clips`;
+    } catch (e) {
+      nameError = (e as Error).message;
+    }
+  }
+
+  function focusSelect(el: HTMLInputElement) {
+    el.focus();
+    el.select();
+  }
+
+  function nameKey(e: KeyboardEvent) {
+    e.stopPropagation();
+    if (e.key === 'Enter') saveName();
+    if (e.key === 'Escape') naming = null;
+  }
+
   function setSegments(next: seg.Segment[] | null, why = '', record = true) {
     if (!next) {
       if (why) notice = why;
@@ -639,7 +673,31 @@
             {@const gone = muted[i] || (anySolo && !solo[i])}
             <div class="controls" style:grid-row={i + 1}>
               <span class="swatch" style:background={trackColor(i)}></span>
-              <span class="label" class:gone title={t.label}>{t.label}</span>
+              <!-- svelte-ignore a11y_no_static_element_interactions -->
+              <span
+                class="label"
+                class:gone
+                title="{t.label}. Double-click to rename."
+                ondblclick={() => startNaming(t.idx, t.label)}
+              >
+                {t.label}
+              </span>
+              {#if naming?.idx === t.idx}
+                <div class="naming" class:up={i > 0} role="dialog" aria-label="Rename track">
+                  <input bind:value={naming.label} maxlength="40" use:focusSelect onkeydown={nameKey} />
+                  {#if clip?.game}
+                    <label class="whole">
+                      <input type="checkbox" bind:checked={naming.wholeGame} />
+                      Use for all {clip.game} clips
+                    </label>
+                  {/if}
+                  {#if nameError}<p class="err">{nameError}</p>{/if}
+                  <div class="row">
+                    <button onclick={() => (naming = null)}>Cancel</button>
+                    <button class="primary" onclick={saveName} disabled={!naming.label.trim()}>Rename</button>
+                  </div>
+                </div>
+              {/if}
               <button
                 class="tog"
                 class:on={muted[i]}
@@ -977,6 +1035,7 @@
     row-gap: 4px;
   }
   .controls {
+    position: relative;
     grid-column: 1;
     display: flex;
     align-items: center;
@@ -996,6 +1055,44 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 13px;
+  }
+  .label {
+    cursor: text;
+  }
+  .naming {
+    position: absolute;
+    top: 46px;
+    left: 0;
+    z-index: 20;
+    width: 260px;
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    background: var(--raised);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+  }
+  .naming.up {
+    top: auto;
+    bottom: 46px;
+  }
+  .naming .whole {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .naming .row {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .naming .err {
+    margin: 0;
+    font-size: 12px;
+    color: var(--bad);
   }
   .label.gone {
     color: var(--muted);

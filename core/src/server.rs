@@ -86,6 +86,7 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
         .route("/api/clips/{id}/mix", put(set_mix))
+        .route("/api/clips/{id}/tracks/{idx}", put(rename_track))
         .route("/api/clips/{id}/export", post(start_export))
         .route("/api/clips/{id}/export/estimate", post(estimate_export))
         .route("/api/clips/{id}/exports", get(list_exports))
@@ -636,6 +637,25 @@ async fn set_mix(
 ) -> ApiResult<serde_json::Value> {
     change(&core, |c| edit::set_mix(c, id, &b.tracks))?;
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrackNameBody {
+    label: String,
+    #[serde(default)]
+    whole_game: bool,
+}
+
+async fn rename_track(
+    State(core): State<AppState>,
+    UrlPath((id, idx)): UrlPath<(i64, i64)>,
+    Json(b): Json<TrackNameBody>,
+) -> ApiResult<serde_json::Value> {
+    let changed = change(&core, |c| {
+        edit::rename_track(c, id, idx, &b.label, b.whole_game)
+    })?;
+    Ok(Json(serde_json::json!({ "changed": changed })))
 }
 
 #[derive(Serialize)]
