@@ -73,3 +73,9 @@ export function explainError(raw: string | null | undefined): string {
   if (e.includes('ffmpeg') || e.includes('ffprobe')) return "ffmpeg couldn't process this file.";
   return raw.charAt(0).toUpperCase() + raw.slice(1) + (/[.!?]$/.test(raw) ? '' : '.');
 }
+
+/** What removing clips from the library does, the same wherever it is offered. */
+export function removeNote(count: number): string {
+  const what = count === 1 ? 'Its file moves' : 'Their files move';
+  return `${what} to Trash, and Restore there brings ${count === 1 ? 'it' : 'each'} back with people, tags, cuts and mix. Exports already made are not touched. The original in your watched folder stays hidden from the inbox, so it is not imported again by mistake.`;
+}

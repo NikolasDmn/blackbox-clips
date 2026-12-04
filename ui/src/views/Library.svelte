@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
-  import { bytes, date, duration, explainError } from '../lib/format';
+  import { bytes, date, duration, explainError, removeNote } from '../lib/format';
+  import { escapeLayer } from '../lib/escape';
   import BulkBar from '../lib/BulkBar.svelte';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import ClipFacts from '../lib/ClipFacts.svelte';
@@ -48,10 +49,26 @@
     search = '';
     store.setFilter({ q: '', people: [], tags: [] });
   }
-  function focusSearch(e: KeyboardEvent) {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+  // Keyboard extras; each has a mouse way too.
+  let bulkRemoving = $state(false);
+  function keys(e: KeyboardEvent) {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && e.key.toLowerCase() === 'f') {
       e.preventDefault();
       searchBox?.focus();
+      return;
+    }
+    const t = e.target as HTMLElement;
+    if (t.closest('input, textarea, select, [contenteditable]') || removing || menu) return;
+    if (mod && e.key.toLowerCase() === 'a' && store.clips.length) {
+      e.preventDefault();
+      picked = new Set(store.clips.map((c) => c.id));
+    } else if (e.key === 'Delete') {
+      if (picked.size > 1) bulkRemoving = true;
+      else {
+        const c = store.clips.find((x) => x.id === store.selected);
+        if (c) ((removing = { id: c.id, name: c.name }), (removeError = ''));
+      }
     }
   }
 
@@ -139,6 +156,8 @@
     anchor = id;
     store.selected = id;
   }
+  // Escape clears a multi-selection.
+  $effect(() => (picked.size > 1 ? escapeLayer(() => (picked = new Set())) : undefined));
   // Drop picks that left the list, such as removed clips.
   $effect(() => {
     const live = new Set(store.clips.map((c) => c.id));
@@ -157,12 +176,15 @@
 
   const sorts: { value: ClipSort; label: string }[] = [
     { value: 'added', label: 'Date added' },
-    { value: 'recorded', label: 'Date recorded' },
+    { value: 'recorded', label: 'Newest recorded' },
+    { value: 'oldest', label: 'Oldest recorded' },
     { value: 'name', label: 'Name' },
+    { value: 'length', label: 'Longest' },
+    { value: 'size', label: 'Largest' },
   ];
 </script>
 
-<svelte:window onkeydown={focusSearch} />
+<svelte:window onkeydown={keys} />
 
 <div class="app">
   <Header />
@@ -181,7 +203,7 @@
               class:active={f.favourite}
               onclick={() => store.setFilter({ favourite: !f.favourite, game: null })}
             >
-              <span>Favourites</span>
+              <span>Favourites</span><span class="mono count">{store.library?.favouriteCount ?? 0}</span>
             </button>
             <a class="item" href="#/inbox">
               <span>Inbox</span><span class="mono count">{store.newCount}</span>
@@ -273,7 +295,7 @@
       {/if}
 
       {#if picked.size > 1}
-        <BulkBar ids={[...picked]} onclear={() => (picked = new Set())} />
+        <BulkBar ids={[...picked]} onclear={() => (picked = new Set())} bind:removing={bulkRemoving} />
       {/if}
 
       {#if store.clipsLoaded && store.clips.length === 0 && (filtered || f.favourite || f.game !== null)}
@@ -333,18 +355,30 @@
             <div class="big-poster">
               <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
             </div>
-            <ClipEditor clip={detail} />
-            <ClipFacts clip={detail} />
             {#if !detail.cacheReady && detail.prepError}
               <div class="prep-error small" title={detail.prepError}>
                 Couldn't prepare this clip for playback. {explainError(detail.prepError)}
               </div>
               <button class="primary" onclick={() => detail && api.retryPrep(detail.id)}>Try again</button>
             {:else}
-              <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
-                {detail.cacheReady ? 'Open' : 'Preparing…'}
-              </button>
+              <div class="open-row">
+                <button
+                  class="primary"
+                  onclick={() => detail && store.openClip(detail.id)}
+                  disabled={!detail.cacheReady}
+                >
+                  {detail.cacheReady ? 'Open' : 'Preparing…'}
+                </button>
+                <button
+                  onclick={() => detail && store.openClip(detail.id, { export: true })}
+                  disabled={!detail.cacheReady || detail.fileMissing}
+                >
+                  Export…
+                </button>
+              </div>
             {/if}
+            <ClipEditor clip={detail} />
+            <ClipFacts clip={detail} />
             <button class="link remove" onclick={() => ((removing = detail), (removeError = ''))}>
               Remove from library…
             </button>
@@ -357,19 +391,22 @@
   </div>
 
   <footer class="mono">
-    <span>{store.library?.clipCount ?? 0} clips</span>
-    <span>{store.activeJobs} jobs running</span>
+    <span class="nowrap">{store.library?.clipCount ?? 0} clips</span>
     <div class="grow"></div>
     <a class="footlink" href="#/trash">Trash</a>
     {#if store.library?.canReveal}
       <button class="footlink" onclick={() => void api.reveal({ target: 'exports' })}>Exports folder</button>
-      <button class="footlink" title="Open the library folder" onclick={() => void api.reveal({ target: 'library' })}>
+      <button
+        class="footlink path"
+        title="Open the library folder: {store.library?.root ?? ''}"
+        onclick={() => void api.reveal({ target: 'library' })}
+      >
         {store.library?.root ?? ''}
       </button>
     {:else}
-      <span title="Library folder">{store.library?.root ?? ''}</span>
+      <span class="path" title="Library folder: {store.library?.root ?? ''}">{store.library?.root ?? ''}</span>
     {/if}
-    <span>{bytes(store.library?.sizeBytes ?? 0)}</span>
+    <span class="nowrap">{bytes(store.library?.sizeBytes ?? 0)}</span>
   </footer>
 </div>
 
@@ -386,8 +423,8 @@
     onconfirm={remove}
     oncancel={() => (removing = null)}
   >
-    <p>“{r.name}” leaves the library. Exports already made are not touched.</p>
-    <p>The file moves to Trash, and Restore there brings it back with its people, tags, cuts and mix.</p>
+    <p>“{r.name}” leaves the library.</p>
+    <p>{removeNote(1)}</p>
     {#if removeError}<p class="bad">{removeError}</p>{/if}
   </Confirm>
 {/if}
@@ -723,6 +760,22 @@
     border-top: 1px solid var(--line);
     color: var(--muted);
     font-size: 12px;
+  }
+  .open-row {
+    display: flex;
+    gap: 8px;
+  }
+  .open-row .primary {
+    flex: 1;
+  }
+  .nowrap {
+    white-space: nowrap;
+  }
+  .path {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .footlink {
     background: none;

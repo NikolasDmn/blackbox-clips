@@ -26,6 +26,9 @@ pub struct Item {
     pub size_bytes: Option<i64>,
     pub removed_at: Option<String>,
     pub restorable: bool,
+    /// True when no original of this clip is left in a watched folder, so the
+    /// trash holds the only copy. False when one is found, None if unknown.
+    pub only_copy: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -106,13 +109,43 @@ fn trash_clips(core: &Core) -> std::path::PathBuf {
     core.library.root.join("trash").join("clips")
 }
 
+/// How many originals of a trashed clip are still on disk in watched folders,
+/// matched by the hashes kept with it. None when no hash was kept.
+fn originals_left(c: &rusqlite::Connection, data: &str) -> Option<usize> {
+    let data: Json = serde_json::from_str(data).ok()?;
+    let clip = data["clip"].as_object()?;
+    let hashes: Vec<&str> = ["content_hash", "original_hash"]
+        .iter()
+        .filter_map(|k| clip.get(*k).and_then(Json::as_str))
+        .collect();
+    if hashes.is_empty() {
+        return None;
+    }
+    let mut found = 0;
+    for h in hashes {
+        let paths: Vec<String> = c
+            .prepare("select path from inbox_file where hash = ?1")
+            .and_then(|mut st| {
+                st.query_map([h], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()
+            })
+            .unwrap_or_default();
+        found += paths
+            .iter()
+            .filter(|p| std::path::Path::new(p).is_file())
+            .count();
+    }
+    Some(found)
+}
+
 pub fn list(core: &Core) -> rusqlite::Result<Vec<Item>> {
     let mut items: Vec<Item> = core.db(|c| {
         c.prepare(
-            "select id, name, game, file, size_bytes, removed_at from trashed
+            "select id, name, game, file, size_bytes, removed_at, data from trashed
              order by removed_at desc",
         )?
         .query_map([], |r| {
+            let data: String = r.get(6)?;
             Ok(Item {
                 id: Some(r.get(0)?),
                 name: r.get(1)?,
@@ -121,6 +154,7 @@ pub fn list(core: &Core) -> rusqlite::Result<Vec<Item>> {
                 size_bytes: r.get(4)?,
                 removed_at: r.get(5)?,
                 restorable: false,
+                only_copy: originals_left(c, &data).map(|n| n == 0),
             })
         })?
         .collect()
@@ -158,6 +192,7 @@ pub fn list(core: &Core) -> rusqlite::Result<Vec<Item>> {
                 size_bytes: e.metadata().ok().map(|m| m.len() as i64),
                 removed_at: None,
                 restorable: false,
+                only_copy: None,
             });
         }
     }

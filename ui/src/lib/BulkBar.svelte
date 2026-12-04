@@ -3,24 +3,41 @@
 
   import { api } from './api';
   import Confirm from './Confirm.svelte';
+  import { removeNote } from './format';
   import { store } from './store.svelte';
 
-  let { ids, onclear }: { ids: number[]; onclear: () => void } = $props();
+  let {
+    ids,
+    onclear,
+    removing = $bindable(false),
+  }: { ids: number[]; onclear: () => void; removing?: boolean } = $props();
 
-  type Field = 'tag' | 'person' | 'game';
+  type Field = 'tag' | 'person' | 'untag' | 'unperson' | 'game';
   let field = $state<Field | null>(null);
   let value = $state('');
   let message = $state('');
   let busy = $state(false);
-  let removing = $state(false);
 
-  const LABEL: Record<Field, string> = { tag: 'Tag to add', person: 'Person to add', game: 'Move to game' };
+  const LABEL: Record<Field, string> = {
+    tag: 'Tag to add',
+    person: 'Person to add',
+    untag: 'Tag to remove',
+    unperson: 'Person to remove',
+    game: 'Move to game',
+  };
+  // Names on the picked clips, for the remove fields.
+  const picked = $derived(store.clips.filter((c) => ids.includes(c.id)));
+  const onPicked = (key: 'tags' | 'people') => [...new Set(picked.flatMap((c) => c[key]))].sort();
   const options = $derived(
     field === 'tag'
       ? store.tags.map((t) => t.name)
       : field === 'person'
         ? store.people.map((p) => p.name)
-        : store.games.map((g) => g.name),
+        : field === 'untag'
+          ? onPicked('tags')
+          : field === 'unperson'
+            ? onPicked('people')
+            : store.games.map((g) => g.name),
   );
   const allFavourite = $derived(ids.every((id) => store.clips.find((c) => c.id === id)?.favourite));
 
@@ -51,6 +68,8 @@
     void run(async () => {
       if (f === 'tag') await api.bulkUpdate(ids, { addTags: [v] });
       if (f === 'person') await api.bulkUpdate(ids, { addPeople: [v] });
+      if (f === 'untag') await api.bulkUpdate(ids, { removeTags: [v.replace(/^#/, '')] });
+      if (f === 'unperson') await api.bulkUpdate(ids, { removePeople: [v] });
       if (f === 'game') {
         const r = await api.bulkUpdate(ids, { game: v });
         field = null;
@@ -59,6 +78,8 @@
           : `Moved ${n} to ${v}.`;
       }
       field = null;
+      if (f === 'untag') return `Removed #${v.replace(/^#/, '')} from ${n}.`;
+      if (f === 'unperson') return `Removed ${v} from ${n}.`;
       return f === 'tag' ? `Tagged ${n} #${v}.` : `Added ${v} to ${n}.`;
     });
   }
@@ -84,6 +105,10 @@
   <span class="count">{n} selected</span>
   <button class="small" class:on={field === 'tag'} onclick={() => open('tag')} disabled={busy}>Add tag</button>
   <button class="small" class:on={field === 'person'} onclick={() => open('person')} disabled={busy}>Add person</button>
+  <button class="small" class:on={field === 'untag'} onclick={() => open('untag')} disabled={busy}>Remove tag</button>
+  <button class="small" class:on={field === 'unperson'} onclick={() => open('unperson')} disabled={busy}>
+    Remove person
+  </button>
   <button class="small" class:on={field === 'game'} onclick={() => open('game')} disabled={busy}>Set game</button>
   <button class="small" onclick={favourite} disabled={busy}>{allFavourite ? 'Unfavourite' : 'Favourite'}</button>
   <button class="small" onclick={() => (removing = true)} disabled={busy}>Remove…</button>
@@ -115,11 +140,8 @@
     onconfirm={remove}
     oncancel={() => (removing = false)}
   >
-    <p>
-      {n} leave the library. The files move to Trash, where Restore brings each back with its people, tags, cuts and mix.
-      Exports already made are not touched.
-    </p>
-    <p>The originals in your watched folders stay hidden from the inbox, so they are not imported again by mistake.</p>
+    <p>{n} leave the library.</p>
+    <p>{removeNote(ids.length)}</p>
   </Confirm>
 {/if}
 

@@ -13,6 +13,8 @@
   let items = $state<TrashItem[]>([]);
   let loaded = $state(false);
   let message = $state('');
+  /** The last restored clip, with a link to open it. */
+  let restored = $state<{ id: number; name: string } | null>(null);
   let busy = $state(false);
   // What the confirmation would delete: one item, or everything.
   let emptying = $state<TrashItem[] | null>(null);
@@ -35,9 +37,9 @@
     busy = true;
     try {
       const r = await api.restoreTrash(it.id);
-      message = `${it.name} is back in the library.`;
+      restored = { id: r.id, name: it.name };
+      message = '';
       void store.refreshLibrary();
-      window.location.hash = `#/clip/${r.id}`;
     } catch (e) {
       message = `${it.name}: ${(e as Error).message}`;
     } finally {
@@ -53,6 +55,7 @@
     busy = true;
     try {
       const r = await api.emptyTrash(all ? undefined : ids);
+      restored = null;
       message = `Deleted ${r.files} file${r.files === 1 ? '' : 's'}, ${bytes(r.bytes)} freed.`;
     } catch (e) {
       message = (e as Error).message;
@@ -73,6 +76,11 @@
       <h1>Trash</h1>
       <span class="mono muted small">{items.length} item{items.length === 1 ? '' : 's'}, {bytes(total)}</span>
       {#if message}<span class="message mono">{message}</span>{/if}
+      {#if restored}
+        <span class="message">
+          {restored.name} is back in the library. <a href="#/clip/{restored.id}">Open it</a>
+        </span>
+      {/if}
       <div class="grow"></div>
       <button class="danger" disabled={!items.length || busy} onclick={() => (emptying = items)}>Empty trash…</button>
     </div>
@@ -124,8 +132,8 @@
 {#if emptying}
   {@const n = emptying.length}
   <Confirm
-    title={n === items.length ? 'Empty trash' : 'Delete for good'}
-    action={n === items.length ? 'Empty trash' : 'Delete'}
+    title={n > 1 && n === items.length ? 'Empty trash' : 'Delete for good'}
+    action={n > 1 && n === items.length ? 'Empty trash' : 'Delete'}
     danger
     {busy}
     onconfirm={empty}
@@ -140,11 +148,28 @@
       {/if}
       for good, with their tags, people, cuts and mix. This can't be undone.
     </p>
-    <p class="muted">The originals in your recording folders are not touched.</p>
+    {@const only = emptying.filter((i) => i.onlyCopy === true)}
+    {#if only.length}
+      <p class="warn">
+        {only.length === 1 && n === 1
+          ? 'No original of this clip is left in your watched folders, so this is the only copy.'
+          : `${only.length} of these have no original left in your watched folders, so these are the only copies.`}
+      </p>
+    {:else if emptying.every((i) => i.onlyCopy === false)}
+      <p class="muted">The originals in your watched folders are not touched.</p>
+    {:else}
+      <p class="muted">
+        Originals still in your watched folders are not touched. A clip imported with “Delete originals” may have no
+        other copy.
+      </p>
+    {/if}
   </Confirm>
 {/if}
 
 <style>
+  .warn {
+    color: var(--warn);
+  }
   .app {
     height: 100%;
     display: flex;

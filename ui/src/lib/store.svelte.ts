@@ -21,7 +21,7 @@ import {
 // The library view (game, people, tags, favourites, sort) is remembered on
 // this device between launches. Search text is not.
 const VIEW_KEY = 'blackbox.view';
-const SORTS: ClipSort[] = ['added', 'recorded', 'name'];
+const SORTS: ClipSort[] = ['added', 'recorded', 'oldest', 'name', 'length', 'size'];
 
 function loadView(): { filter: ClipFilter; sort: ClipSort } {
   const base = { filter: noFilter(), sort: 'added' as ClipSort };
@@ -156,6 +156,9 @@ class Store {
   }
 
   refreshLibrary(): Promise<void> {
+    // Same ordering rule as refreshClips: an answer to an older query must
+    // not replace a newer one.
+    const seq = ++this.clipsSeq;
     return this.guard(async () => {
       const [library, games, people, tags, clips] = await Promise.all([
         api.library(),
@@ -175,8 +178,9 @@ class Store {
       const game = f.game !== null && games.some((g) => g.id === f.game) ? f.game : null;
       if (people_.length !== f.people.length || tags_.length !== f.tags.length || game !== f.game) {
         this.filter = { ...f, people: people_, tags: tags_, game };
-        this.clips = await api.clips(this.filter, this.sort);
-      } else {
+        const fresh = await api.clips(this.filter, this.sort);
+        if (seq === this.clipsSeq) this.clips = fresh;
+      } else if (seq === this.clipsSeq) {
         this.clips = clips;
       }
       this.clipsLoaded = true;
@@ -228,9 +232,10 @@ class Store {
     void this.refreshClips();
   }
 
-  /** Show everything, or one game. Clears the other filters. */
+  /** Show everything, or one game. Clears the other filters except search. */
   setGame(id: number | null): void {
-    this.filter = { ...noFilter(), game: id };
+    // The search box keeps its text, so the search keeps applying.
+    this.filter = { ...noFilter(), game: id, q: this.filter.q };
     this.saveView();
     void this.refreshClips();
   }

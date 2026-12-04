@@ -272,6 +272,7 @@ pub fn find_fixtures(dir: &Path) -> Vec<Fixture> {
 struct LibraryInfo {
     root: String,
     clip_count: i64,
+    favourite_count: i64,
     size_bytes: i64,
     can_pick_folders: bool,
     can_start_at_login: bool,
@@ -285,16 +286,17 @@ struct LibraryInfo {
 }
 
 async fn library_info(State(core): State<AppState>) -> ApiResult<LibraryInfo> {
-    let (clip_count, size_bytes) = core.db(|c| {
+    let (clip_count, favourite_count, size_bytes) = core.db(|c| {
         c.query_row(
-            "select count(*), coalesce(sum(size_bytes), 0) from clip",
+            "select count(*), coalesce(sum(favourite), 0), coalesce(sum(size_bytes), 0) from clip",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
     })?;
     Ok(Json(LibraryInfo {
         root: core.library.root.to_string_lossy().into_owned(),
         clip_count,
+        favourite_count,
         size_bytes,
         can_pick_folders: core.folder_picker.is_some(),
         can_start_at_login: core.autostart.get().is_some(),
@@ -421,8 +423,11 @@ async fn clips(
     Query(q): Query<ClipQuery>,
 ) -> ApiResult<Vec<ClipSummary>> {
     let order = match q.sort.as_deref() {
-        Some("recorded") => "coalesce(c.recorded_at, c.added_at) desc",
+        Some("recorded") => "coalesce(c.recorded_at, c.added_at) desc, c.id desc",
+        Some("oldest") => "coalesce(c.recorded_at, c.added_at), c.id",
         Some("name") => "c.name collate nocase",
+        Some("length") => "c.duration_ms desc, c.id desc",
+        Some("size") => "c.size_bytes desc, c.id desc",
         _ => "c.added_at desc, c.id desc",
     };
     let filter = ClipFilter {

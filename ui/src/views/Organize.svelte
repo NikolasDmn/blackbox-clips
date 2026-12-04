@@ -4,6 +4,7 @@
   // a game moves its clips' files to the folder with the new name.
 
   import { api, type Game, type Person, type Tag } from '../lib/api';
+  import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
 
@@ -41,12 +42,20 @@
     if (v.join(',') !== p.aliases.join(',')) void run(() => api.updatePerson(p.id, { aliases: v }));
   }
 
+  // Merging can't be undone, so each one asks first.
+  let merging = $state<{ title: string; body: string; go: () => void } | null>(null);
+
   function mergePerson(p: Person, e: Event) {
     const select = e.currentTarget as HTMLSelectElement;
     const into = Number(select.value);
     select.value = '';
     const target = store.people.find((x) => x.id === into);
-    if (target) void run(() => api.mergePerson(p.id, into), `Merged ${p.name} into ${target.name}.`);
+    if (target)
+      merging = {
+        title: 'Merge people',
+        body: `${p.name} becomes ${target.name} on ${clips(p.count)}, and “${p.name}” is kept as an alias. This can't be undone.`,
+        go: () => void run(() => api.mergePerson(p.id, into), `Merged ${p.name} into ${target.name}.`),
+      };
   }
 
   function renameTag(t: Tag, e: Event) {
@@ -60,7 +69,12 @@
     const into = Number(select.value);
     select.value = '';
     const target = store.tags.find((x) => x.id === into);
-    if (target) void run(() => api.mergeTag(t.id, into), `Merged ${t.name} into ${target.name}.`);
+    if (target)
+      merging = {
+        title: 'Merge tags',
+        body: `#${t.name} becomes #${target.name} on ${clips(t.count)}, and #${t.name} is deleted. This can't be undone.`,
+        go: () => void run(() => api.mergeTag(t.id, into), `Merged ${t.name} into ${target.name}.`),
+      };
   }
 
   const moved = (r: { clips: number; filesKept: number }) =>
@@ -83,14 +97,24 @@
     select.value = '';
     const target = store.games.find((x) => x.id === into);
     if (target)
-      void run(async () => {
-        const r = await api.mergeGame(g.id, into);
-        message = `Moved ${clips(r.clips)} from ${g.name} to ${target.name}.${moved(r)}`;
-      });
+      merging = {
+        title: 'Merge games',
+        body: `${clips(g.count)} move from ${g.name} to ${target.name}, and their files move to the ${target.name} folder. ${g.name} is removed. This can't be undone.`,
+        go: () =>
+          void run(async () => {
+            const r = await api.mergeGame(g.id, into);
+            message = `Moved ${clips(r.clips)} from ${g.name} to ${target.name}.${moved(r)}`;
+          }),
+      };
   }
 
-  const enterBlurs = (e: KeyboardEvent) => {
-    if (e.key === 'Enter') (e.currentTarget as HTMLElement).blur();
+  // Enter saves; Escape puts the old name back before leaving the field.
+  const enterBlurs = (e: KeyboardEvent, saved: string) => {
+    const input = e.currentTarget as HTMLInputElement;
+    if (e.key === 'Escape') {
+      input.value = saved;
+      input.blur();
+    } else if (e.key === 'Enter') input.blur();
   };
 
   const clips = (n: number) => `${n} clip${n === 1 ? '' : 's'}`;
@@ -128,7 +152,12 @@
               {#each store.people as p (p.id)}
                 <tr>
                   <td>
-                    <input value={p.name} aria-label="Name" onblur={(e) => renamePerson(p, e)} onkeydown={enterBlurs} />
+                    <input
+                      value={p.name}
+                      aria-label="Name"
+                      onblur={(e) => renamePerson(p, e)}
+                      onkeydown={(e) => enterBlurs(e, p.name)}
+                    />
                   </td>
                   <td>
                     <input
@@ -136,7 +165,7 @@
                       placeholder="none"
                       aria-label="Aliases for {p.name}"
                       onblur={(e) => setAliases(p, e)}
-                      onkeydown={enterBlurs}
+                      onkeydown={(e) => enterBlurs(e, p.aliases.join(', '))}
                     />
                   </td>
                   <td class="num mono small">{p.count}</td>
@@ -201,7 +230,7 @@
                         value={t.name}
                         aria-label="Tag name"
                         onblur={(e) => renameTag(t, e)}
-                        onkeydown={enterBlurs}
+                        onkeydown={(e) => enterBlurs(e, t.name)}
                       />
                     </td>
                     <td class="num mono small">{t.count}</td>
@@ -250,7 +279,7 @@
                         value={g.name}
                         aria-label="Game name"
                         onblur={(e) => renameGame(g, e)}
-                        onkeydown={enterBlurs}
+                        onkeydown={(e) => enterBlurs(e, g.name)}
                       />
                     </td>
                     <td class="num mono small">{g.count}</td>
@@ -275,6 +304,22 @@
     </div>
   </div>
 </div>
+
+{#if merging}
+  {@const m = merging}
+  <Confirm
+    title={m.title}
+    action="Merge"
+    danger
+    onconfirm={() => {
+      merging = null;
+      m.go();
+    }}
+    oncancel={() => (merging = null)}
+  >
+    <p>{m.body}</p>
+  </Confirm>
+{/if}
 
 <style>
   .app {

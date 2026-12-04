@@ -94,6 +94,7 @@ export interface Fixture {
 export interface LibraryInfo {
   root: string;
   clipCount: number;
+  favouriteCount: number;
   sizeBytes: number;
   canPickFolders: boolean;
   /** Only the desktop app can start at sign-in. */
@@ -265,7 +266,7 @@ export interface Job {
   exportId: number | null;
 }
 
-export type ClipSort = 'added' | 'recorded' | 'name';
+export type ClipSort = 'added' | 'recorded' | 'oldest' | 'name' | 'length' | 'size';
 
 export type StorageMode = 'keep' | 'save';
 
@@ -337,6 +338,8 @@ export interface TrashItem {
   sizeBytes: number | null;
   removedAt: string | null;
   restorable: boolean;
+  /** True when no original is left in a watched folder; null if unknown. */
+  onlyCopy: boolean | null;
 }
 
 export interface Tag {
@@ -408,7 +411,14 @@ export const api = {
   bake: (id: number, mode: 'fast' | 'accurate') => request<unknown>('POST', `/api/clips/${id}/bake`, { mode }),
   bulkUpdate: (
     ids: number[],
-    change: { addTags?: string[]; addPeople?: string[]; favourite?: boolean; game?: string },
+    change: {
+      addTags?: string[];
+      addPeople?: string[];
+      removeTags?: string[];
+      removePeople?: string[];
+      favourite?: boolean;
+      game?: string;
+    },
   ) => request<{ ok: true; filesKept: number }>('POST', '/api/clips/bulk', { ids, ...change }),
   trash: () => getJson<TrashItem[]>('/api/trash'),
   restoreTrash: (id: number) => request<{ id: number }>('POST', `/api/trash/${id}/restore`, {}),
