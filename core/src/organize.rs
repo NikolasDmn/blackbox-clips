@@ -426,6 +426,9 @@ pub fn set_clip_tags(c: &Connection, clip_id: i64, names: &[String]) -> OrgResul
 pub struct Bulk {
     pub add_people: Vec<String>,
     pub add_tags: Vec<String>,
+    /// Unlinked from the clips. Unknown names are ignored.
+    pub remove_people: Vec<String>,
+    pub remove_tags: Vec<String>,
     pub favourite: Option<bool>,
     pub game: Option<String>,
 }
@@ -459,6 +462,26 @@ pub fn bulk_update(c: &Connection, ids: &[i64], b: &Bulk) -> OrgResult<()> {
                 "insert or ignore into clip_tag (clip_id, tag_id) values (?1, ?2)",
                 [id, tid],
             )?;
+        }
+    }
+    for n in &b.remove_people {
+        if let Some(p) = find_person(&tx, n)? {
+            for &id in ids {
+                tx.execute(
+                    "delete from clip_person where clip_id = ?1 and person_id = ?2",
+                    [id, p.id],
+                )?;
+            }
+        }
+    }
+    for n in &b.remove_tags {
+        if let Some(t) = find_tag(&tx, n)? {
+            for &id in ids {
+                tx.execute(
+                    "delete from clip_tag where clip_id = ?1 and tag_id = ?2",
+                    [id, t],
+                )?;
+            }
         }
     }
     tx.commit()?;
@@ -646,6 +669,7 @@ mod tests {
             add_people: vec!["Sam".into()],
             favourite: Some(true),
             game: Some("Valorant".into()),
+            ..Default::default()
         };
         bulk_update(&c, &[1, 2], &b).unwrap();
         let tags = |id: i64| -> Vec<String> {
@@ -662,6 +686,13 @@ mod tests {
         assert_eq!(tags(1), ["ace", "Best"]);
         assert_eq!(tags(2), ["Best"]);
         assert!(tags(3).is_empty());
+        let off = Bulk {
+            remove_tags: vec!["best".into(), "never made".into()],
+            ..Default::default()
+        };
+        bulk_update(&c, &[1, 2], &off).unwrap();
+        assert_eq!(tags(1), ["ace"]);
+        assert!(tags(2).is_empty());
         let (fav, game): (i64, String) = c
             .query_row(
                 "select c.favourite, g.name from clip c join game g on g.id = c.game_id where c.id = 2",
