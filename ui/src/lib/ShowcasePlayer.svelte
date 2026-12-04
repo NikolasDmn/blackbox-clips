@@ -9,6 +9,8 @@
   import { MultiTrackPlayer } from './player/MultiTrackPlayer';
   import * as seg from './segments';
   import { store } from './store.svelte';
+  import { prefs } from './prefs.svelte';
+  import { escapeLayer } from './escape';
 
   let { id, onended }: { id: number; onended?: () => void } = $props();
 
@@ -52,6 +54,7 @@
         p.setGain(i, t.gain);
         p.setMuted(i, t.muted);
       });
+      p.setVolume(prefs.value.volume);
       ready = true;
       p.seek(segments[0].startMs / 1000);
       await p.play().catch(() => {});
@@ -100,6 +103,24 @@
     }
   }
 
+  // Full view: real fullscreen where allowed, the whole window otherwise.
+  let full = $state(false);
+  let wrap = $state<HTMLElement>();
+  function setFull(on: boolean) {
+    full = on;
+    try {
+      if (on && !document.fullscreenElement) void wrap?.requestFullscreen?.().catch(() => {});
+      else if (!on && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    } catch {
+      // The full-window view still works.
+    }
+  }
+  $effect(() => (full ? escapeLayer(() => setFull(false)) : undefined));
+  function setVolume(v: number) {
+    prefs.set({ volume: v });
+    player?.setVolume(v);
+  }
+
   onMount(() => {
     raf = requestAnimationFrame(tick);
     void open();
@@ -111,35 +132,69 @@
   });
 </script>
 
-<div class="stage">
-  <!-- svelte-ignore a11y_media_has_caption -->
-  <video
-    bind:this={video}
-    muted
-    playsinline
-    preload="auto"
-    onclick={toggle}
-    onplaying={() => (playing = true)}
-    onpause={() => (playing = false)}
-  ></video>
-  {#if failed}
-    <div class="overlay">{failed}</div>
-  {:else if !ready}
-    <div class="overlay mono">loading…</div>
-  {/if}
-</div>
-<div class="bar">
-  <button class="play" onclick={toggle} disabled={!ready} aria-label={playing ? 'Pause' : 'Play'}>
-    {playing ? 'Pause' : 'Play'}
-  </button>
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="progress" onclick={seekTo}>
-    <div style:width="{keptMs ? (playedMs / keptMs) * 100 : 0}%"></div>
+<svelte:document onfullscreenchange={() => !document.fullscreenElement && full && (full = false)} />
+
+<div class="wrap" class:full bind:this={wrap}>
+  <div class="stage">
+    <!-- svelte-ignore a11y_media_has_caption -->
+    <video
+      bind:this={video}
+      muted
+      playsinline
+      preload="auto"
+      onclick={toggle}
+      onplaying={() => (playing = true)}
+      onpause={() => (playing = false)}
+    ></video>
+    {#if failed}
+      <div class="overlay">{failed}</div>
+    {:else if !ready}
+      <div class="overlay mono">loading…</div>
+    {/if}
   </div>
-  <span class="mono time">{duration(playedMs)} / {duration(keptMs)}</span>
+  <div class="bar">
+    <button class="play" onclick={toggle} disabled={!ready} aria-label={playing ? 'Pause' : 'Play'}>
+      {playing ? 'Pause' : 'Play'}
+    </button>
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="progress" onclick={seekTo}>
+      <div style:width="{keptMs ? (playedMs / keptMs) * 100 : 0}%"></div>
+    </div>
+    <span class="mono time">{duration(playedMs)} / {duration(keptMs)}</span>
+    <input
+      class="volume"
+      type="range"
+      min="0"
+      max="1"
+      step="0.01"
+      value={prefs.value.volume}
+      oninput={(e) => setVolume(Number(e.currentTarget.value))}
+      aria-label="Listening volume"
+      title="Volume"
+    />
+    <button onclick={() => setFull(!full)}>{full ? 'Exit full view' : 'Full view'}</button>
+  </div>
 </div>
 
 <style>
+  .wrap.full {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: flex;
+    flex-direction: column;
+    padding: 12px;
+    background: #000;
+  }
+  .wrap.full .stage {
+    flex: 1;
+    max-height: none;
+    aspect-ratio: auto;
+  }
+  .volume {
+    width: 80px;
+    accent-color: var(--accent);
+  }
   .stage {
     position: relative;
     background: #000;

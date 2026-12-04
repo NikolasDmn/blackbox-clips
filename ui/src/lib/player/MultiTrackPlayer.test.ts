@@ -282,6 +282,15 @@ describe('MultiTrackPlayer', () => {
     expect(backend.tracks.map((t) => t.gain)).toEqual([1.5, 0.5, 1]);
   });
 
+  it('scales every track by the listening volume', () => {
+    player.setGain(0, 1.5);
+    player.setMuted(2, true);
+    player.setVolume(0.5);
+    expect(backend.tracks.map((t) => t.gain)).toEqual([0.75, 0.5, 0]);
+    player.setVolume(2);
+    expect(backend.tracks.map((t) => t.gain)).toEqual([1.5, 1, 0]);
+  });
+
   it('clamps gain to 0 to 200 percent', () => {
     expect(effectiveGain({ gain: 3, muted: false, solo: false }, false)).toBe(2);
     expect(effectiveGain({ gain: -1, muted: false, solo: false }, false)).toBe(0);

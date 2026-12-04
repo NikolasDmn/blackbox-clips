@@ -22,6 +22,7 @@
   import { History } from '../lib/history';
   import * as tl from '../lib/timeline';
   import { store } from '../lib/store.svelte';
+  import { escapeLayer } from '../lib/escape';
 
   let { id }: { id: number } = $props();
 
@@ -193,6 +194,7 @@
       p.setGain(i, gains[i]);
       p.setMuted(i, muted[i]);
     });
+    p.setVolume(prefs.value.volume);
     ready = true;
     // Start where the first kept part begins, and play right away: the click
     // that opened the clip lets audio start.
@@ -245,7 +247,10 @@
     if (preview && !video.paused && !video.seeking && segments.length) {
       const step = seg.follow(segments, playIndex, nowMs);
       playIndex = step.index;
-      if (step.stop) {
+      if (step.stop && loop) {
+        playIndex = 0;
+        player.seek(segments[0].startMs / 1000);
+      } else if (step.stop) {
         player.pause();
         player.seek(segments[step.index].endMs / 1000);
       } else if (step.seekMs !== undefined) {
@@ -317,6 +322,26 @@
     step((dir * 1000) / (clip?.fps || 30));
   }
   let full = $state(false);
+  let stage = $state<HTMLElement>();
+  /** Real fullscreen where the webview allows it; the window-filling view otherwise. */
+  function setFull(on: boolean) {
+    full = on;
+    try {
+      if (on && !document.fullscreenElement) void stage?.requestFullscreen?.().catch(() => {});
+      else if (!on && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+    } catch {
+      // The full-window view still works.
+    }
+  }
+  function fullscreenChanged() {
+    if (!document.fullscreenElement && full) full = false;
+  }
+  $effect(() => (full ? escapeLayer(() => setFull(false)) : undefined));
+  let loop = $state(false);
+  function setVolume(v: number) {
+    prefs.set({ volume: v });
+    player?.setVolume(v);
+  }
   const order = $derived(store.clips.map((c) => c.id));
   const at = $derived(order.indexOf(id));
   const prevId = $derived(at > 0 ? order[at - 1] : null);
@@ -531,8 +556,29 @@
   const rulerTicks = $derived(tl.ticks({ startMs: view.startMs, spanMs: viewSpan }));
   const tickStep = $derived(rulerTicks.length > 1 ? rulerTicks[1].ms - rulerTicks[0].ms : 1000);
 
-  function seekOnLane(e: MouseEvent) {
-    seekMs(msAt(e, e.currentTarget as HTMLElement));
+  /** Press and drag on the ruler, a lane or the full-view bar to scrub. */
+  function scrub(e: PointerEvent) {
+    if (e.button !== 0) return;
+    const el = e.currentTarget as HTMLElement;
+    const at = (ev: PointerEvent) => {
+      if (el.classList.contains('full-scrub')) {
+        const r = el.getBoundingClientRect();
+        return ((ev.clientX - r.left) / r.width) * durationMs;
+      }
+      return msAt(ev, el);
+    };
+    e.preventDefault();
+    el.setPointerCapture(e.pointerId);
+    seekMs(at(e));
+    const move = (ev: PointerEvent) => seekMs(at(ev));
+    const up = () => {
+      el.removeEventListener('pointermove', move);
+      el.removeEventListener('pointerup', up);
+      el.removeEventListener('pointercancel', up);
+    };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+    el.addEventListener('pointercancel', up);
   }
 
   function clickBar(e: MouseEvent) {
@@ -589,11 +635,8 @@
     } else if (e.key === 's' || e.key === 'S') {
       splitHere();
     } else if (e.key === 'Delete') {
-      const i = seg.at(segments, nowMs);
-      if (i >= 0) {
-        selected = i;
-        removeSelected();
-      }
+      // Same as the Delete button: the selected segment.
+      removeSelected();
     } else if (/^[1-9]$/.test(e.key)) {
       const i = Number(e.key) - 1;
       if (i < gains.length) toggleMute(i);
@@ -602,21 +645,20 @@
     } else if (e.key === ',' || e.key === '.') {
       frame(e.key === ',' ? -1 : 1);
     } else if (e.key === 'f' || e.key === 'F') {
-      full = !full;
-    } else if (e.key === 'Escape' && full) {
-      full = false;
+      setFull(!full);
     }
   }
 </script>
 
 <svelte:window onkeydown={key} />
+<svelte:document onfullscreenchange={fullscreenChanged} />
 
 <div class="app">
   <Header back />
 
   <div class="body">
     <main>
-      <div class="stage" class:full>
+      <div class="stage" class:full bind:this={stage}>
         <!-- svelte-ignore a11y_media_has_caption -->
         <video
           bind:this={video}
@@ -625,7 +667,14 @@
           preload="auto"
           onplaying={onPlaying}
           onpause={() => (playing = false)}
-          onended={() => (playing = false)}
+          onended={() => {
+            playing = false;
+            if (loop && player) {
+              playIndex = 0;
+              player.seek((preview ? segments[0].startMs : 0) / 1000);
+              void player.play();
+            }
+          }}
           onclick={toggle}
         ></video>
         {#if error}
@@ -644,7 +693,26 @@
           <div class="overlay muted mono">loading…</div>
         {/if}
         {#if full}
-          <button class="exit-full" onclick={() => (full = false)}>Exit full view</button>
+          <div class="full-bar">
+            <button class="primary small" onclick={toggle} disabled={!ready}>{playing ? 'Pause' : 'Play'}</button>
+            <span class="mono small">{seg.timecode(nowMs)} / {seg.timecode(durationMs)}</span>
+            <!-- svelte-ignore a11y_no_static_element_interactions -->
+            <div class="full-scrub" onpointerdown={scrub}>
+              <div style:width="{durationMs ? (nowMs / durationMs) * 100 : 0}%"></div>
+            </div>
+            {#each clip?.tracks ?? [] as t, i (t.idx)}
+              <button
+                class="small tog"
+                class:on={muted[i]}
+                onclick={() => toggleMute(i)}
+                aria-pressed={muted[i]}
+                title="Mute {t.label}"
+              >
+                {t.label}
+              </button>
+            {/each}
+            <button class="small" onclick={() => setFull(false)}>Exit full view</button>
+          </div>
         {/if}
       </div>
 
@@ -669,9 +737,28 @@
             {#each RATES as r (r)}<option value={r}>{r}×</option>{/each}
           </select>
         </label>
-        <button class="small" onclick={() => (full = true)} title="Fill the window with the video (F)">
+        <label class="small muted speed" title="Listening volume. It is not saved in the clip's mix.">
+          Volume
+          <input
+            class="volume"
+            type="range"
+            min="0"
+            max="1"
+            step="0.01"
+            value={prefs.value.volume}
+            oninput={(e) => setVolume(Number(e.currentTarget.value))}
+            aria-label="Listening volume"
+          />
+        </label>
+        <button class="small" onclick={() => setFull(true)} title="Fill the screen with the video (F)">
           Full view
         </button>
+        <PanelToggle
+          side="right"
+          open={prefs.playerDetails}
+          label="details"
+          onclick={() => prefs.set({ playerDetails: !prefs.playerDetails })}
+        />
       </div>
 
       <div class="transport">
@@ -700,18 +787,11 @@
         <button onclick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">Undo</button>
         <button onclick={redo} disabled={!canRedo} title="Redo (Ctrl+Y)">Redo</button>
         {#if cut}<button class="link" onclick={resetCuts}>Reset cuts</button>{/if}
-        <label class="check muted small"><input type="checkbox" bind:checked={preview} /> Skip cut parts</label>
         <span class="muted small notice" title={notice}>{notice}</span>
         {#if saveMode}
           <button onclick={openBake} disabled={!clip}>Bake…</button>
         {/if}
         <button class="primary" onclick={openExport} disabled={!clip || clip.fileMissing}>Export…</button>
-        <PanelToggle
-          side="right"
-          open={prefs.playerDetails}
-          label="details"
-          onclick={() => prefs.set({ playerDetails: !prefs.playerDetails })}
-        />
       </div>
 
       <section class="panel tracks">
@@ -731,7 +811,7 @@
           </button>
         </span>
         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-        <div class="ruler" onclick={seekOnLane} onwheel={wheel}>
+        <div class="ruler" onpointerdown={scrub} onwheel={wheel}>
           {#each rulerTicks.filter((t) => pct(t.ms) < 95) as t (t.ms)}
             <span class="tick mono" style:left="{pct(t.ms)}%">{tl.label(t.ms, tickStep)}</span>
           {/each}
@@ -801,7 +881,7 @@
               </span>
             </div>
             <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-            <div class="lane" style:grid-row={i + 1} class:gone onclick={seekOnLane}>
+            <div class="lane" style:grid-row={i + 1} class:gone onpointerdown={scrub}>
               <Waveform
                 peaks={waves?.tracks[i] ?? null}
                 peaksPerSecond={waves?.peaksPerSecond ?? 1}
@@ -815,8 +895,13 @@
           {/each}
 
           <div class="controls seglabel" style:grid-row={gains.length + 1}>
-            <span class="muted small">Segments</span>
-            <span class="mono muted small">{segments.length}</span>
+            <span class="muted small">Segments <span class="mono">{segments.length}</span></span>
+            <label class="check muted small" title="Jump over the parts that are cut away">
+              <input type="checkbox" bind:checked={preview} /> Skip cut parts
+            </label>
+            <label class="check muted small" title="Start again from the beginning at the end">
+              <input type="checkbox" bind:checked={loop} /> Loop
+            </label>
           </div>
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
           <div class="segbar" style:grid-row={gains.length + 1} bind:this={bar} onclick={clickBar}>
@@ -1063,20 +1148,55 @@
     border: 0;
     border-radius: 0;
   }
-  .exit-full {
+  .full-bar {
     position: absolute;
-    top: 12px;
+    left: 12px;
     right: 12px;
-    font-size: 12px;
-    padding: 2px 10px;
-    opacity: 0.6;
+    bottom: 12px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: rgba(14, 15, 17, 0.85);
+    opacity: 0;
+    transition: opacity 0.2s;
   }
-  .exit-full:hover {
+  .stage.full:hover .full-bar,
+  .full-bar:focus-within {
     opacity: 1;
+  }
+  .full-bar .small {
+    flex: none;
+    white-space: nowrap;
+    font-size: 12px;
+    padding: 2px 8px;
+  }
+  .full-bar .tog.on {
+    color: var(--muted);
+    text-decoration: line-through;
+  }
+  .full-scrub {
+    flex: 1;
+    height: 8px;
+    border-radius: var(--radius);
+    background: var(--line-strong);
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .full-scrub div {
+    height: 100%;
+    background: var(--accent);
+  }
+  .volume {
+    width: 80px;
+    accent-color: var(--accent);
   }
   .viewbar {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: 6px;
     margin-top: -4px;
   }
@@ -1272,7 +1392,7 @@
     opacity: 0.4;
   }
   .seglabel {
-    justify-content: space-between;
+    gap: 12px;
     padding-left: 10px;
     position: sticky;
     bottom: 0;
