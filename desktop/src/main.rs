@@ -40,7 +40,7 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, e| match e.id.as_ref() {
             "open" => show_main(app),
-            "quit" => app.exit(0),
+            "quit" if may_quit(&app.state::<Arc<blackbox_core::Core>>()) => app.exit(0),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
@@ -88,6 +88,44 @@ impl blackbox_core::app::Desktop for DesktopFiles {
     }
 }
 
+/// Stop with a message the user can see. Release builds have no console, so
+/// without this a failed start looks like the app never opened.
+fn fail(what: &str, err: impl std::fmt::Display) -> ! {
+    eprintln!("{what}: {err}");
+    rfd::MessageDialog::new()
+        .set_title("Blackbox Clips could not start")
+        .set_description(format!("{what}.\n\n{err}"))
+        .set_level(rfd::MessageLevel::Error)
+        .show();
+    std::process::exit(1);
+}
+
+/// Ask before quitting while jobs run. True means go ahead.
+fn may_quit(core: &blackbox_core::Core) -> bool {
+    let n = blackbox_core::jobs::active_count(core);
+    if n == 0 {
+        return true;
+    }
+    let jobs = if n == 1 {
+        "1 job is".to_string()
+    } else {
+        format!("{n} jobs are")
+    };
+    rfd::MessageDialog::new()
+        .set_title("Quit Blackbox Clips?")
+        .set_description(format!(
+            "{jobs} still running, such as imports or exports. Quitting stops them, \
+             and they start again from the beginning next time."
+        ))
+        .set_level(rfd::MessageLevel::Warning)
+        .set_buttons(rfd::MessageButtons::OkCancelCustom(
+            "Quit".into(),
+            "Keep running".into(),
+        ))
+        .show()
+        == rfd::MessageDialogResult::Custom("Quit".into())
+}
+
 fn arg(name: &str) -> Option<String> {
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -119,7 +157,7 @@ fn main() {
         Some(dir) => blackbox_core::Library::open(PathBuf::from(dir)),
         None => blackbox_core::library::open_default(),
     }
-    .expect("cannot create the library folder");
+    .unwrap_or_else(|e| fail("The library folder could not be opened", e));
     // Take the library before the core touches it. If another copy of the
     // app has it, hand over to that one: the single-instance plugin shows its
     // window and ends this process.
@@ -143,11 +181,14 @@ fn main() {
         Arc::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_folder());
     let core =
         blackbox_core::Core::open(library, blackbox_core::media::Tools::locate(), Some(picker))
-            .expect("cannot open the library database");
+            .unwrap_or_else(|e| fail("The library database could not be opened", e));
 
     let token = blackbox_core::token::generate();
-    let listener = blackbox_core::bind_local(0).expect("cannot bind loopback port");
-    let addr = listener.local_addr().expect("no local address");
+    let listener = blackbox_core::bind_local(0)
+        .unwrap_or_else(|e| fail("The app could not open its local connection", e));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| fail("The app could not open its local connection", e));
 
     let mut allowed_origins = vec![
         // Windows (WebView2) and Linux (WebKitGTK) origins of the bundled UI.
@@ -196,6 +237,7 @@ fn main() {
         .setup(move |app| {
             // Held for the life of the app.
             app.manage(lock);
+            app.manage(core.clone());
             // Start at sign-in is a setting in the core; the shell carries it
             // out. Re-apply it on every start so the entry follows the app if
             // it was moved or reinstalled.
@@ -272,9 +314,14 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" && IN_TRAY.load(Ordering::Relaxed) {
+                if window.label() != "main" {
+                    return;
+                }
+                if IN_TRAY.load(Ordering::Relaxed) {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if !may_quit(&window.state::<Arc<blackbox_core::Core>>()) {
+                    api.prevent_close();
                 }
             }
         })

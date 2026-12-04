@@ -185,6 +185,19 @@ pub fn list(core: &Core) -> Vec<JobView> {
     .unwrap_or_default()
 }
 
+/// How many jobs are queued or running, for a warning before the app quits.
+pub fn active_count(core: &Core) -> usize {
+    core.db(|c| {
+        c.query_row(
+            "select count(*) from job where state in ('queued', 'running')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    })
+    .map(|n| n as usize)
+    .unwrap_or(0)
+}
+
 /// Cancel a queued job, or ask a running one to stop.
 pub fn cancel(core: &Core, id: i64) -> bool {
     let state: Option<String> = core
