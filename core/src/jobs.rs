@@ -798,7 +798,8 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
     let Some((file, duration_ms, tracks)) = row else {
         return Ok(()); // Clip was removed.
     };
-    let src = core.library.resolve(&file);
+    let mut src = crate::repair::media_source(core, clip_id, &file);
+    let mut repaired = src != core.library.resolve(&file);
     let info = media::probe(&core.tools, &src)
         .await
         .map_err(|e| e.to_string())?;
@@ -826,6 +827,35 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         cancelled,
     )
     .await;
+    let first = match first {
+        Err(e)
+            if !matches!(e, MediaError::Cancelled)
+                && !repaired
+                && crate::repair::may_help(&info) =>
+        {
+            // The usual cause for AV1 from NVIDIA: an index whose frame
+            // sizes are wrong. Rebuild the video and try again with that.
+            core.log(&format!(
+                "clip {clip_id}: video doesn't decode ({e}), rebuilding it from its frames"
+            ));
+            let fixed = crate::repair::repaired_path(core, clip_id);
+            crate::repair::rebuild(&core.tools, &src, &info, &fixed, cancelled)
+                .await
+                .map_err(|e| format!("repairing the video: {e}"))?;
+            src = fixed;
+            repaired = true;
+            media::run_ffmpeg(
+                &core.tools,
+                media::thumb_args(&src, at, &thumb),
+                &thumb,
+                None,
+                |_| {},
+                cancelled,
+            )
+            .await
+        }
+        r => r,
+    };
     match first {
         Ok(()) => {}
         Err(MediaError::Cancelled) => return Err(map(MediaError::Cancelled)),
@@ -852,15 +882,28 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
 
     let proxy = dir.join("proxy.mp4");
     let part = dir.join("proxy.part.mp4");
-    let mode = media::proxy_mode(&info);
+    // A repaired clip is re-encoded at a steady frame rate: its video may
+    // start after its audio, and a straight copy would keep that gap as an
+    // edit list, which webviews handle unevenly.
+    let mode = if repaired {
+        media::ProxyMode::Transcode
+    } else {
+        media::proxy_mode(&info)
+    };
     let weight = if mode == media::ProxyMode::Remux {
         0.3
     } else {
         0.8
     };
+    let mut args = media::proxy_args(&src, &part, mode);
+    if repaired {
+        let fps = info.fps.filter(|f| *f > 1.0 && *f <= 240.0).unwrap_or(30.0);
+        let out = args.pop().expect("output path");
+        args.extend(["-r".into(), format!("{fps:.3}").into(), out]);
+    }
     let first = media::run_ffmpeg(
         &core.tools,
-        media::proxy_args(&src, &part, mode),
+        args,
         &part,
         dur,
         |f| ctx.progress(0.05 + f * weight),
@@ -1050,7 +1093,7 @@ pub fn export_info(core: &Core, clip_id: i64) -> rusqlite::Result<Option<export:
         Ok(Some(export::ClipInfo {
             name,
             game,
-            src: core.library.resolve(&file),
+            src: crate::repair::media_source(core, clip_id, &file),
             duration_ms,
             height: height.map(|h| h as u32),
             fps,
