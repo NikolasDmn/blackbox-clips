@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
-  import { bytes, channels, codec, date, duration } from '../lib/format';
+  import { bytes, channels, codec, date, duration, explainError } from '../lib/format';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
@@ -215,7 +215,9 @@
             >
               <div class="poster">
                 <img src={thumb(c.id, c.cacheReady)} alt="" loading="lazy" onload={show} onerror={hide} />
-                {#if !c.cacheReady}
+                {#if !c.cacheReady && c.prepError}
+                  <span class="badge failed mono" title={c.prepError}>couldn't prepare</span>
+                {:else if !c.cacheReady}
                   <span class="badge preparing mono">preparing</span>
                 {/if}
                 <span class="badge dur mono">{duration(c.durationMs)}</span>
@@ -254,9 +256,16 @@
             {/each}
           </div>
           <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-          <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
-            {detail.cacheReady ? 'Open' : 'Preparing…'}
-          </button>
+          {#if !detail.cacheReady && detail.prepError}
+            <div class="prep-error small" title={detail.prepError}>
+              Couldn't prepare this clip for playback. {explainError(detail.prepError)}
+            </div>
+            <button class="primary" onclick={() => detail && api.retryPrep(detail.id)}>Try again</button>
+          {:else}
+            <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
+              {detail.cacheReady ? 'Open' : 'Preparing…'}
+            </button>
+          {/if}
           <button class="link remove" onclick={() => ((removing = detail), (removeError = ''))}>
             Remove from library…
           </button>
@@ -548,10 +557,17 @@
   .dur {
     right: 6px;
   }
-  .preparing {
+  .preparing,
+  .failed {
     left: 6px;
     color: var(--muted);
     font-weight: 400;
+  }
+  .failed {
+    color: var(--bad);
+  }
+  .prep-error {
+    color: var(--bad);
   }
   .cname {
     font-weight: 600;

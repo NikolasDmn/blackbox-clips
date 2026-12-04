@@ -112,6 +112,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/pick-folder", post(pick_folder))
         .route("/api/jobs", get(job_list))
         .route("/api/jobs/{id}/cancel", post(cancel_job))
+        .route("/api/jobs/{id}/retry", post(retry_job))
+        .route("/api/clips/{id}/prepare", post(retry_prep))
         .route("/api/events", get(events))
         .route("/api/timing", post(timing))
         .with_state(core.clone())
@@ -328,6 +330,8 @@ pub struct ClipSummary {
     favourite: bool,
     size_bytes: Option<i64>,
     cache_ready: bool,
+    /// Why the playback files could not be built, until a retry works.
+    prep_error: Option<String>,
     people: Vec<String>,
     tags: Vec<String>,
 }
@@ -336,7 +340,7 @@ fn clip_columns() -> String {
     format!(
         "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
         c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready,
-        {}, {}",
+        {}, {}, c.prep_error",
         organize::CLIP_PEOPLE_SQL,
         organize::CLIP_TAGS_SQL
     )
@@ -360,6 +364,7 @@ fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
         cache_ready: r.get::<_, i64>(13)? != 0,
         people: organize::parse_names(r.get(14)?),
         tags: organize::parse_names(r.get(15)?),
+        prep_error: r.get(16)?,
     })
 }
 
@@ -915,6 +920,7 @@ async fn import(
         if entry.status != inbox::Status::New && entry.status != inbox::Status::Error {
             continue;
         }
+        jobs::record_import(&core, &entry.path, &Ok(None), false);
         jobs::enqueue(
             &core,
             &jobs::JobKind::Import {
@@ -1060,6 +1066,26 @@ async fn cancel_job(
     UrlPath(id): UrlPath<i64>,
 ) -> ApiResult<serde_json::Value> {
     Ok(Json(serde_json::json!({ "ok": jobs::cancel(&core, id) })))
+}
+
+async fn retry_job(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    match jobs::retry(&core, id)? {
+        Some(job) => Ok(Json(serde_json::json!({ "job": job }))),
+        None => Err(bad("only a failed or cancelled job can be retried")),
+    }
+}
+
+async fn retry_prep(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    if !jobs::retry_prep(&core, id)? {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such clip".into()));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn events(

@@ -20,11 +20,21 @@
   </a>
   <div class="grow"></div>
   <div class="jobs">
-    <button class="link" onclick={() => (jobsOpen = !jobsOpen)} aria-expanded={jobsOpen}>
-      <span class="dot" class:idle={store.activeJobs === 0}></span>
+    <button
+      class="link"
+      onclick={() => {
+        jobsOpen = !jobsOpen;
+        store.seeFailures();
+      }}
+      aria-expanded={jobsOpen}
+    >
+      <span class="dot" class:idle={store.activeJobs === 0} class:failed={store.newFailures > 0}></span>
       {store.activeJobs === 0
         ? 'No jobs running'
         : `${store.activeJobs} job${store.activeJobs === 1 ? '' : 's'} running`}
+      {#if store.newFailures > 0}
+        <span class="failures">· {store.newFailures} failed</span>
+      {/if}
     </button>
     {#if jobsOpen}
       <JobsPanel onclose={() => (jobsOpen = false)} />
@@ -93,5 +103,11 @@
   }
   .dot.idle {
     background: var(--line-strong);
+  }
+  .dot.failed {
+    background: var(--bad);
+  }
+  .failures {
+    color: var(--bad);
   }
 </style>

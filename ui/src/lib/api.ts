@@ -126,6 +126,8 @@ export interface ClipSummary {
   favourite: boolean;
   sizeBytes: number | null;
   cacheReady: boolean;
+  /** Why the playback files could not be built, until a retry works. */
+  prepError: string | null;
   people: string[];
   tags: string[];
 }
@@ -365,6 +367,8 @@ export const api = {
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
   jobs: () => getJson<Job[]>('/api/jobs'),
   cancelJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/cancel`, {}),
+  retryJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/retry`, {}),
+  retryPrep: (id: number) => request<unknown>('POST', `/api/clips/${id}/prepare`, {}),
   timing: (name: string, ms: number) => request<unknown>('POST', '/api/timing', { name, ms }),
 };
 

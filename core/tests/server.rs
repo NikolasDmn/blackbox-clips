@@ -433,6 +433,26 @@ async fn a_corrupt_file_fails_without_a_clip_record() {
         .unwrap_or(0);
     assert_eq!(leftovers, 0);
     assert!(bad.exists());
+
+    // The inbox says why, and the job can be tried again.
+    wait_for("inbox to show the error", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox.as_array().unwrap().iter().any(|e| {
+            e["status"] == "error"
+                && e["error"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("not a playable video"))
+        })
+    })
+    .await;
+    let jobs = json(send(&s, get("/api/jobs")).await).await;
+    let failed = jobs.as_array().unwrap()[0]["id"].as_i64().unwrap();
+    let res = send(
+        &s,
+        post(&format!("/api/jobs/{failed}/retry"), serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1289,4 +1309,30 @@ async fn moves_the_library_and_switches_back() {
     .await;
     assert_eq!(res.status(), StatusCode::OK);
     assert_eq!(blackbox_core::library::read_pointer(&pointer).unwrap(), old);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clip_that_cannot_be_prepared_says_why_and_can_retry() {
+    let s = setup();
+    s.core.start(1);
+    s.core
+        .db(|c| {
+            c.execute("insert into game (id, name) values (1, 'Game')", [])?;
+            c.execute(
+                "insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                 values (5, 1, 'gone', 'clips/Game/gone.mp4', 'h', '2026-12-04T00:00:00Z')",
+                [],
+            )
+        })
+        .unwrap();
+    let prep_error = async || {
+        let clips = json(send(&s, get("/api/clips")).await).await;
+        clips[0]["prepError"].as_str().map(str::to_string)
+    };
+    assert_eq!(prep_error().await, None);
+    let res = send(&s, post("/api/clips/5/prepare", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    wait_for("the prep error", async || prep_error().await.is_some()).await;
+    let res = send(&s, post("/api/clips/6/prepare", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
 }

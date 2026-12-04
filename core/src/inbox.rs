@@ -101,14 +101,43 @@ fn is_stable(f: &Found, now_ms: i64) -> bool {
     now_ms - f.mtime_ms >= STABLE_AFTER.as_millis() as i64
 }
 
-/// Cached hash for a file if its size and mtime have not changed.
-fn cached(core: &Core, f: &Found) -> Option<(Option<String>, Option<String>)> {
+/// Hash a file again this long after hashing it failed. Recorders and
+/// sync tools can hold a finished file locked for a while.
+const RETRY_AFTER_MS: i64 = 15_000;
+
+/// What we know about a file whose size and mtime have not changed.
+struct Cached {
+    hash: Option<String>,
+    error: Option<String>,
+    import_error: Option<String>,
+    failed_at_ms: Option<i64>,
+}
+
+impl Cached {
+    /// A failed hash that is due for another try.
+    fn retry_due(&self, now_ms: i64) -> bool {
+        self.hash.is_none()
+            && self
+                .failed_at_ms
+                .is_none_or(|t| now_ms - t >= RETRY_AFTER_MS)
+    }
+}
+
+fn cached(core: &Core, f: &Found) -> Option<Cached> {
     let path = f.path.to_string_lossy();
     core.db(|c| {
         c.query_row(
-            "select hash, error from inbox_file where path = ?1 and size = ?2 and mtime_ms = ?3",
+            "select hash, error, import_error, failed_at_ms from inbox_file
+             where path = ?1 and size = ?2 and mtime_ms = ?3",
             params![path, f.size as i64, f.mtime_ms],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| {
+                Ok(Cached {
+                    hash: r.get(0)?,
+                    error: r.get(1)?,
+                    import_error: r.get(2)?,
+                    failed_at_ms: r.get(3)?,
+                })
+            },
         )
         .optional()
     })
@@ -130,28 +159,40 @@ pub async fn refresh(core: &Arc<Core>) -> bool {
     // Hash stable files we have not seen, one at a time, publishing as we go
     // so large folders fill in gradually.
     publish(core, &found, now_ms);
-    for f in found
-        .iter()
-        .filter(|f| is_stable(f, now_ms) && cached(core, f).is_none())
-    {
+    let mut retry_pending = false;
+    for f in found.iter().filter(|f| is_stable(f, now_ms)) {
+        match cached(core, f) {
+            None => {}
+            Some(c) if c.hash.is_none() => {
+                if !c.retry_due(now_ms) {
+                    retry_pending = true;
+                    continue;
+                }
+            }
+            Some(_) => continue,
+        }
         let path = f.path.clone();
         let res = tokio::task::spawn_blocking(move || crate::copy::hash_file(&path))
             .await
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
-        let (hash, error) = match res {
-            Ok(h) => (Some(h), None),
-            Err(e) => (None, Some(e.to_string())),
+        let (hash, error, failed_at) = match res {
+            Ok(h) => (Some(h), None, None),
+            Err(e) => {
+                retry_pending = true;
+                (None, Some(e.to_string()), Some(millis(SystemTime::now())))
+            }
         };
         let p = f.path.to_string_lossy().into_owned();
         let _ = core.db(|c| {
             c.execute(
-                "insert or replace into inbox_file (path, size, mtime_ms, hash, error) values (?1, ?2, ?3, ?4, ?5)",
-                params![p, f.size as i64, f.mtime_ms, hash, error],
+                "insert or replace into inbox_file (path, size, mtime_ms, hash, error, failed_at_ms)
+                 values (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![p, f.size as i64, f.mtime_ms, hash, error, failed_at],
             )
         });
         publish(core, &found, now_ms);
     }
-    found.iter().any(|f| !is_stable(f, now_ms))
+    retry_pending || found.iter().any(|f| !is_stable(f, now_ms))
 }
 
 fn publish(core: &Core, found: &[Found], now_ms: i64) {
@@ -167,10 +208,16 @@ fn publish(core: &Core, found: &[Found], now_ms: i64) {
             } else {
                 match cached(core, f) {
                     None => (Status::Checking, None),
-                    Some((_, Some(err))) => (Status::Error, Some(err)),
-                    Some((Some(hash), None)) if core.clip_with_hash(&hash).is_some() => {
-                        (Status::Imported, None)
-                    }
+                    Some(Cached {
+                        hash: None, error, ..
+                    }) => (Status::Error, error),
+                    Some(Cached {
+                        hash: Some(hash), ..
+                    }) if core.clip_with_hash(&hash).is_some() => (Status::Imported, None),
+                    Some(Cached {
+                        import_error: Some(err),
+                        ..
+                    }) => (Status::Error, Some(err)),
                     Some(_) => (Status::New, None),
                 }
             };
@@ -302,6 +349,20 @@ mod tests {
     #[test]
     fn missing_source_scans_empty() {
         assert!(scan_source(Path::new("/definitely/not/here")).is_empty());
+    }
+
+    #[test]
+    fn failed_hashes_are_retried_after_a_while() {
+        let c = |hash: Option<&str>, failed| Cached {
+            hash: hash.map(String::from),
+            error: None,
+            import_error: None,
+            failed_at_ms: failed,
+        };
+        assert!(!c(None, Some(100_000)).retry_due(100_000 + RETRY_AFTER_MS - 1));
+        assert!(c(None, Some(100_000)).retry_due(100_000 + RETRY_AFTER_MS));
+        assert!(c(None, None).retry_due(1));
+        assert!(!c(Some("h"), None).retry_due(i64::MAX));
     }
 
     #[test]

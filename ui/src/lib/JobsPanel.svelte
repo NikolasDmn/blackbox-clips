@@ -1,5 +1,6 @@
 <script lang="ts">
   import { api } from './api';
+  import { explainError } from './format';
   import { store } from './store.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
@@ -30,13 +31,17 @@
           </span>
           {#if job.state === 'queued' || job.state === 'running'}
             <button class="small" onclick={() => api.cancelJob(job.id)}>Cancel</button>
+          {:else if job.state === 'failed' || job.state === 'cancelled'}
+            <button class="small" onclick={() => api.retryJob(job.id)}>Try again</button>
           {/if}
         </div>
         {#if job.state === 'running'}
           <div class="bar"><div style:width="{job.progress * 100}%"></div></div>
         {/if}
         {#if job.error}
-          <div class="error mono" class:note={job.state === 'done'}>{job.error}</div>
+          <div class="error" class:note={job.state === 'done'} title={job.error}>
+            {job.state === 'done' ? job.error : explainError(job.error)}
+          </div>
         {/if}
       </div>
     {:else}

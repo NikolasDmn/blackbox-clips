@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, VIDEO_EXTS, type InboxEntry, type InboxStatus } from '../lib/api';
-  import { bytes, date } from '../lib/format';
+  import { bytes, date, explainError } from '../lib/format';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
@@ -102,7 +102,7 @@
     new: 'new',
     importing: 'importing',
     imported: 'in library',
-    error: 'error',
+    error: "couldn't import",
   };
 </script>
 
@@ -220,7 +220,12 @@
                 <td>{e.game}</td>
                 <td class="mono small">{date(e.mtimeMs)}</td>
                 <td class="mono small num">{bytes(e.size)}</td>
-                <td class="mono small status {e.status}" title={e.error ?? ''}>{STATUS[e.status]}</td>
+                <td class="mono small status {e.status}" title={e.error ?? ''}>
+                  {STATUS[e.status]}
+                  {#if e.status === 'error' && e.error}
+                    <div class="why">{explainError(e.error)}</div>
+                  {/if}
+                </td>
               </tr>
             {:else}
               <tr>
@@ -444,6 +449,12 @@
   }
   .status.error {
     color: var(--bad);
+  }
+  .why {
+    font-family: var(--sans);
+    color: var(--muted);
+    white-space: normal;
+    max-width: 260px;
   }
   .status.importing,
   .status.recording {

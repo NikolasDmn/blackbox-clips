@@ -297,7 +297,9 @@ pub async fn worker(core: Arc<Core>) {
                         r
                     }
                     JobKind::BuildCache { clip_id } => {
-                        build_cache(&ctx, *clip_id).await.map(|_| None)
+                        let r = build_cache(&ctx, *clip_id).await;
+                        record_prep(&core, *clip_id, &r, ctx.cancelled());
+                        r.map(|_| None)
                     }
                     JobKind::Waveforms { clip_id } => {
                         build_waveforms(&ctx, *clip_id, |_| {}).await.map(|_| None)
@@ -315,7 +317,10 @@ pub async fn worker(core: Arc<Core>) {
                         crate::relocate::run(&ctx, Path::new(to)).await.map(Some)
                     }
                 };
-                if let JobKind::Import { .. } = &kind {
+                if let JobKind::Import { path, .. } = &kind {
+                    record_import(&core, path, &result, ctx.cancelled());
+                    // Republish so the row leaves "importing" right away.
+                    core.rescan();
                     core.emit(Event::Inbox);
                 }
                 let note = result.as_ref().ok().cloned().flatten();
@@ -333,6 +338,98 @@ pub async fn worker(core: Arc<Core>) {
             }
         }
     }
+}
+
+/// Keep why a clip's playback files failed, so the UI can say so instead of
+/// showing "preparing" forever. A cancel counts as a failure for the same
+/// reason.
+fn record_prep(core: &Core, clip_id: i64, result: &Result<(), String>, cancelled: bool) {
+    let error = match result {
+        Ok(()) => None,
+        Err(_) if cancelled => Some("cancelled".to_string()),
+        Err(e) => Some(e.clone()),
+    };
+    let _ = core.db(|c| {
+        c.execute(
+            "update clip set prep_error = ?2 where id = ?1",
+            params![clip_id, error],
+        )
+    });
+    core.emit(Event::Library);
+}
+
+/// Keep why an import failed, for the inbox row.
+pub(crate) fn record_import(
+    core: &Core,
+    path: &str,
+    result: &Result<Option<String>, String>,
+    cancelled: bool,
+) {
+    let error = match result {
+        Err(e) if !cancelled => Some(e.clone()),
+        _ => None,
+    };
+    let _ = core.db(|c| {
+        c.execute(
+            "update inbox_file set import_error = ?2 where path = ?1",
+            params![path, error],
+        )
+    });
+}
+
+/// Build a clip's playback files again after a failure.
+pub fn retry_prep(core: &Core, clip_id: i64) -> rusqlite::Result<bool> {
+    let exists: bool = core.db(|c| {
+        c.query_row("select count(*) from clip where id = ?1", [clip_id], |r| {
+            r.get::<_, i64>(0)
+        })
+        .map(|n| n > 0)
+    })?;
+    if !exists {
+        return Ok(false);
+    }
+    let busy: i64 = core.db(|c| {
+        c.query_row(
+            "select count(*) from job where kind = 'build_cache' and state in ('queued', 'running')
+             and json_extract(payload, '$.clip_id') = ?1",
+            [clip_id],
+            |r| r.get(0),
+        )
+    })?;
+    core.db(|c| c.execute("update clip set prep_error = null where id = ?1", [clip_id]))?;
+    if busy == 0 {
+        enqueue(core, &JobKind::BuildCache { clip_id })?;
+    }
+    core.emit(Event::Library);
+    Ok(true)
+}
+
+/// Queue a failed or cancelled job again with the same work.
+pub fn retry(core: &Core, id: i64) -> rusqlite::Result<Option<i64>> {
+    let row: Option<(String, String)> = core.db(|c| {
+        c.query_row("select payload, state from job where id = ?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()
+    })?;
+    let Some((payload, state)) = row else {
+        return Ok(None);
+    };
+    if state != "failed" && state != "cancelled" {
+        return Ok(None);
+    }
+    let Ok(kind) = serde_json::from_str::<JobKind>(&payload) else {
+        return Ok(None);
+    };
+    if let JobKind::BuildCache { clip_id } = kind {
+        retry_prep(core, clip_id)?;
+        return Ok(Some(id));
+    }
+    if let JobKind::Import { path, .. } = &kind {
+        record_import(core, path, &Ok(None), false);
+        core.emit(Event::Inbox);
+    }
+    enqueue(core, &kind).map(Some)
 }
 
 pub(crate) struct JobCtx {

@@ -6,7 +6,7 @@
   import { onDestroy, onMount } from 'svelte';
   import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
   import Confirm from '../lib/Confirm.svelte';
-  import { bytes } from '../lib/format';
+  import { bytes, explainError } from '../lib/format';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import ExportDialog from '../lib/ExportDialog.svelte';
   import { trackColor } from '../lib/colors';
@@ -444,6 +444,11 @@
         ></video>
         {#if error}
           <div class="overlay muted">{error}</div>
+        {:else if waitingForCache && clip?.prepError}
+          <div class="overlay" title={clip.prepError}>
+            <p>Couldn't prepare this clip for playback. {explainError(clip.prepError)}</p>
+            <button class="primary" onclick={() => clip && api.retryPrep(clip.id)}>Try again</button>
+          </div>
         {:else if waitingForCache}
           <div class="overlay muted">
             Preparing this clip for playback{prepJob ? ` · ${Math.round(prepJob.progress * 100)}%` : ''}. It starts as
@@ -739,8 +744,13 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    flex-direction: column;
+    gap: 12px;
     padding: 24px;
     text-align: center;
+  }
+  .overlay p {
+    margin: 0;
   }
   .transport {
     display: flex;
