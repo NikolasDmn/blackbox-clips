@@ -1731,3 +1731,21 @@ async fn a_folder_can_import_new_clips_on_its_own() {
     assert!(inbox[0]["durationMs"].as_i64().unwrap() > 0);
     assert!(clip.exists(), "auto import never deletes the original");
 }
+
+#[tokio::test]
+async fn inbox_previews_and_local_imports_are_limited() {
+    let s = setup();
+    // Only files the inbox lists can be played for a preview.
+    let res = send(&s, get("/media/inbox?path=%2Fetc%2Fpasswd")).await;
+    assert_eq!(res.status(), StatusCode::NOT_FOUND);
+    // Import by path is for the desktop app only.
+    let res = send(
+        &s,
+        post(
+            "/api/import/local",
+            serde_json::json!({ "paths": ["/tmp/x.mp4"], "game": "Apex" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::NOT_IMPLEMENTED);
+}
