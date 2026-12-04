@@ -1,7 +1,7 @@
 <script lang="ts">
   // Actions for several selected clips at once.
 
-  import { api } from './api';
+  import { api, type Preset } from './api';
   import Confirm from './Confirm.svelte';
   import { removeNote } from './format';
   import { store } from './store.svelte';
@@ -53,6 +53,7 @@
   }
 
   function open(f: Field) {
+    exporting = false;
     field = field === f ? null : f;
     value = '';
     message = '';
@@ -84,6 +85,57 @@
     });
   }
 
+  // Export every picked clip with its saved cuts and mix, one file per clip.
+  let exporting = $state(false);
+  let presets = $state<Preset[]>([]);
+  let presetId = $state<number | null>(null);
+  async function openExport() {
+    field = null;
+    message = '';
+    exporting = !exporting;
+    if (exporting && !presets.length) {
+      try {
+        presets = await api.presets();
+        presetId ??= presets[0]?.id ?? null;
+      } catch (e) {
+        message = e instanceof Error ? e.message : String(e);
+      }
+    }
+  }
+  function startExport(e: Event) {
+    e.preventDefault();
+    const p = presets.find((x) => x.id === presetId);
+    if (!p) return;
+    void run(async () => {
+      let queued = 0;
+      const failed: string[] = [];
+      for (const id of ids) {
+        try {
+          const r = await api.startExport(id, {
+            output: 'joined',
+            mode: 'fast',
+            mixdown: false,
+            keepMuted: false,
+            height: p.height,
+            fps: p.fps,
+            sizeLimitMb: p.sizeLimitMb,
+            videoKbps: p.videoKbps,
+            audioKbps: p.audioKbps ?? 160,
+          });
+          queued += r.queued;
+        } catch (err) {
+          const name = store.clips.find((c) => c.id === id)?.name ?? `Clip ${id}`;
+          failed.push(`${name}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+      exporting = false;
+      return (
+        `${queued} export${queued === 1 ? '' : 's'} queued. Progress is in Jobs.` +
+        (failed.length ? ` Not exported: ${failed.join('; ')}` : '')
+      );
+    });
+  }
+
   const favourite = () =>
     run(async () => {
       await api.bulkUpdate(ids, { favourite: !allFavourite });
@@ -110,6 +162,7 @@
     Remove person
   </button>
   <button class="small" class:on={field === 'game'} onclick={() => open('game')} disabled={busy}>Set game</button>
+  <button class="small" class:on={exporting} onclick={openExport} disabled={busy}>Export…</button>
   <button class="small" onclick={favourite} disabled={busy}>{allFavourite ? 'Unfavourite' : 'Favourite'}</button>
   <button class="small" onclick={() => (removing = true)} disabled={busy}>Remove…</button>
   <div class="grow"></div>
@@ -128,6 +181,20 @@
     </datalist>
     <button class="small primary" type="submit" disabled={busy || !value.trim()}>Apply to {n}</button>
     <button class="small" type="button" onclick={() => (field = null)}>Cancel</button>
+  </form>
+{/if}
+
+{#if exporting}
+  <form class="bulk field" onsubmit={startExport}>
+    <label>
+      Preset
+      <select bind:value={presetId}>
+        {#each presets as p (p.id)}<option value={p.id}>{p.name}</option>{/each}
+      </select>
+    </label>
+    <span class="message">One file per clip, with its saved cuts and mix.</span>
+    <button class="small primary" type="submit" disabled={busy || presetId === null}>Export {n}</button>
+    <button class="small" type="button" onclick={() => (exporting = false)}>Cancel</button>
   </form>
 {/if}
 
@@ -182,7 +249,8 @@
     align-items: center;
     gap: 8px;
   }
-  input {
+  input,
+  select {
     background: var(--raised);
     border: 1px solid var(--line-strong);
     border-radius: var(--radius);

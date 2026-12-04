@@ -19,11 +19,27 @@
   // What the confirmation would delete: one item, or everything.
   let emptying = $state<TrashItem[] | null>(null);
 
+  // Ticked rows, by trash id, for restoring or deleting several at once.
+  let picked = $state<Set<number>>(new Set());
+  const pickedItems = $derived(items.filter((i) => i.id !== null && picked.has(i.id)));
+  const pickable = $derived(items.filter((i) => i.id !== null));
+  function pick(id: number, on: boolean) {
+    const next = new Set(picked);
+    if (on) next.add(id);
+    else next.delete(id);
+    picked = next;
+  }
+  function pickAll(on: boolean) {
+    picked = new Set(on ? pickable.map((i) => i.id as number) : []);
+  }
+
   const total = $derived(items.reduce((n, i) => n + (i.sizeBytes ?? 0), 0));
 
   async function load() {
     try {
       items = await api.trash();
+      const ids = new Set(items.map((i) => i.id));
+      picked = new Set([...picked].filter((id) => ids.has(id)));
     } catch (e) {
       message = (e as Error).message;
     }
@@ -46,6 +62,30 @@
       busy = false;
       void load();
     }
+  }
+
+  async function restorePicked() {
+    const list = pickedItems.filter((i) => i.restorable);
+    busy = true;
+    let back = 0;
+    const failed: string[] = [];
+    for (const it of list) {
+      try {
+        const r = await api.restoreTrash(it.id as number);
+        restored = list.length === 1 ? { id: r.id, name: it.name } : null;
+        back++;
+      } catch (e) {
+        failed.push(`${it.name}: ${(e as Error).message}`);
+      }
+    }
+    message =
+      list.length > 1
+        ? `${back} clip${back === 1 ? '' : 's'} back in the library.` + (failed.length ? ` ${failed.join('; ')}` : '')
+        : failed.join('; ');
+    picked = new Set();
+    busy = false;
+    void store.refreshLibrary();
+    void load();
   }
 
   async function empty() {
@@ -82,6 +122,11 @@
         </span>
       {/if}
       <div class="grow"></div>
+      {#if pickedItems.length}
+        <span class="small muted">{pickedItems.length} selected</span>
+        <button disabled={busy || !pickedItems.some((i) => i.restorable)} onclick={restorePicked}>Restore</button>
+        <button disabled={busy} onclick={() => (emptying = pickedItems)}>Delete…</button>
+      {/if}
       <button class="danger" disabled={!items.length || busy} onclick={() => (emptying = items)}>Empty trash…</button>
     </div>
 
@@ -90,11 +135,32 @@
       <div class="scroll">
         <table>
           <thead>
-            <tr><th>Name</th><th>Game</th><th>Removed</th><th class="num">Size</th><th></th></tr>
+            <tr>
+              <th class="pick">
+                <input
+                  type="checkbox"
+                  aria-label="Select all"
+                  checked={pickable.length > 0 && pickedItems.length === pickable.length}
+                  disabled={!pickable.length}
+                  onchange={(e) => pickAll(e.currentTarget.checked)}
+                />
+              </th>
+              <th>Name</th><th>Game</th><th>Removed</th><th class="num">Size</th><th></th>
+            </tr>
           </thead>
           <tbody>
             {#each items as it (it.id ?? it.file)}
               <tr>
+                <td class="pick">
+                  {#if it.id !== null}
+                    <input
+                      type="checkbox"
+                      aria-label="Select {it.name}"
+                      checked={picked.has(it.id)}
+                      onchange={(e) => pick(it.id as number, e.currentTarget.checked)}
+                    />
+                  {/if}
+                </td>
                 <td class="name" title={it.file ?? ''}>{it.name}</td>
                 <td>{it.game || '–'}</td>
                 <td class="mono small">{it.removedAt ? date(it.removedAt) : '–'}</td>
@@ -117,7 +183,7 @@
               </tr>
             {:else}
               <tr>
-                <td colspan="5" class="muted empty">
+                <td colspan="6" class="muted empty">
                   {loaded ? 'The trash is empty. Clips you remove from the library wait here.' : 'Loading…'}
                 </td>
               </tr>
@@ -227,6 +293,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .pick {
+    width: 24px;
   }
   .num {
     text-align: right;
