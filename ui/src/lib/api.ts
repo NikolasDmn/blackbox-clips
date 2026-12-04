@@ -223,7 +223,7 @@ export interface Source {
   exists: boolean;
 }
 
-export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'error';
+export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'error';
 
 export interface InboxEntry {
   path: string;
@@ -353,6 +353,8 @@ export const api = {
   removeSource: (id: number) => request<unknown>('DELETE', `/api/sources/${id}`),
   inbox: () => getJson<InboxEntry[]>('/api/inbox'),
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
+  setIgnored: (paths: string[], ignored: boolean) =>
+    request<{ changed: number }>('POST', '/api/inbox/ignore', { paths, ignored }),
   importPaths: (paths: string[], deleteOriginals = false) =>
     request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals }),
   pickFolder: (title: string) => request<{ path: string | null }>('POST', '/api/pick-folder', { title }),
