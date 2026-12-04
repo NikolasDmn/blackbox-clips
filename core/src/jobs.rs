@@ -1119,7 +1119,7 @@ async fn run_export(
         .unwrap_or(&info.name);
     let out =
         reserve(&dir, &safe_name(&export::output_stem(base, part))).map_err(|e| e.to_string())?;
-    if let Err(e) = std::fs::rename(&partial, &out) {
+    if let Err(e) = crate::copy::move_file(&partial, &out) {
         let _ = std::fs::remove_file(&partial);
         let _ = std::fs::remove_file(&out);
         return Err(e.to_string());

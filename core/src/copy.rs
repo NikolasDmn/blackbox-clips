@@ -38,6 +38,42 @@ pub enum CopyError {
     Cancelled,
 }
 
+/// True when a rename failed only because the two paths are on different
+/// drives (Windows ERROR_NOT_SAME_DEVICE, Unix EXDEV).
+fn crosses_devices(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::CrossesDevices
+        || (cfg!(windows) && e.raw_os_error() == Some(17))
+        || (cfg!(unix) && e.raw_os_error() == Some(18))
+}
+
+/// Move a file the app made itself (a temporary or rendered file) to its
+/// place. A rename when both are on the same drive; otherwise a copy that is
+/// synced and size-checked before the source is removed. Never use this on a
+/// user's original.
+pub fn move_file(src: &Path, dest: &Path) -> io::Result<()> {
+    match std::fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(e) if crosses_devices(&e) => {
+            let copied = (|| {
+                let n = std::fs::copy(src, dest)?;
+                File::open(dest)?.sync_all()?;
+                if n != std::fs::metadata(src)?.len() || n != std::fs::metadata(dest)?.len() {
+                    return Err(io::Error::other("the copy came out a different size"));
+                }
+                Ok(())
+            })();
+            match copied {
+                Ok(()) => std::fs::remove_file(src),
+                Err(e) => {
+                    let _ = std::fs::remove_file(dest);
+                    Err(e)
+                }
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Copy `src` to `dest` through a temporary file in `tmp_dir`, then read the
 /// result back and check its size and hash against the source.
 ///
@@ -85,7 +121,9 @@ pub fn verified_copy(
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::rename(&tmp, dest)?;
+        // The temporary file is in the app data folder, which can be on
+        // another drive than the library.
+        move_file(&tmp, dest)?;
         renamed = true;
 
         let size = std::fs::metadata(dest)?.len();
@@ -117,6 +155,49 @@ mod tests {
 
     fn write(path: &Path, bytes: &[u8]) {
         std::fs::write(path, bytes).unwrap();
+    }
+
+    /// A folder on another drive than the system temp folder, if this
+    /// machine has one (Linux CI: /dev/shm is a separate tmpfs).
+    fn other_drive(than: &Path) -> Option<tempfile::TempDir> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let shm = Path::new("/dev/shm");
+            let a = std::fs::metadata(shm).ok()?.dev();
+            let b = std::fs::metadata(than).ok()?.dev();
+            if a != b {
+                return tempfile::tempdir_in(shm).ok();
+            }
+        }
+        let _ = than;
+        None
+    }
+
+    #[test]
+    fn copies_across_drives() {
+        let dir = tempfile::tempdir().unwrap();
+        let Some(other) = other_drive(dir.path()) else {
+            eprintln!("no second drive here; skipped");
+            return;
+        };
+        let src = dir.path().join("in.mkv");
+        let data: Vec<u8> = (0..500_000u32).map(|i| (i % 249) as u8).collect();
+        write(&src, &data);
+        // Temporary file on one drive, library on the other, as with a
+        // library on D: and app data on C:.
+        let dest = dir.path().join("lib").join("clip.mkv");
+        let copied = verified_copy(&src, &dest, other.path(), |_, _| true).unwrap();
+        assert_eq!(copied.size, data.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        assert_eq!(std::fs::read_dir(other.path()).unwrap().count(), 0);
+        assert!(src.exists(), "the original stays");
+
+        // And the plain move, the other way round.
+        let moved = other.path().join("moved.mkv");
+        move_file(&dest, &moved).unwrap();
+        assert!(!dest.exists());
+        assert_eq!(std::fs::read(&moved).unwrap(), data);
     }
 
     #[test]
