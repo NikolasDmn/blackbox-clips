@@ -72,6 +72,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/fixtures", get(list_fixtures))
         .route("/api/library", get(library_info))
         .route("/api/games", get(games))
+        .route("/api/games/{id}", patch(rename_game))
+        .route("/api/games/{id}/merge", post(merge_game))
         .route("/api/clips", get(clips))
         .route(
             "/api/clips/{id}",
@@ -82,6 +84,9 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/clips/bulk", post(bulk_update))
         .route("/api/clips/bulk/remove", post(bulk_remove))
+        .route("/api/trash", get(trash_list))
+        .route("/api/trash/{id}/restore", post(trash_restore))
+        .route("/api/trash/empty", post(trash_empty))
         .route("/api/clips/{id}/people", put(set_clip_people))
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
@@ -341,18 +346,20 @@ pub struct ClipSummary {
     cache_ready: bool,
     /// Why the playback files could not be built, until a retry works.
     prep_error: Option<String>,
+    /// The library file is gone.
+    file_missing: bool,
     people: Vec<String>,
     tags: Vec<String>,
 }
 
 /// How many columns `clip_columns` selects; extra columns follow it.
-const CLIP_COLUMNS: usize = 17;
+const CLIP_COLUMNS: usize = 18;
 
 fn clip_columns() -> String {
     format!(
         "c.id, c.name, c.game_id, g.name, c.duration_ms, c.width, c.height, c.fps,
         c.video_codec, c.recorded_at, c.added_at, c.favourite, c.size_bytes, c.cache_ready,
-        {}, {}, c.prep_error",
+        {}, {}, c.prep_error, c.file_missing",
         organize::CLIP_PEOPLE_SQL,
         organize::CLIP_TAGS_SQL
     )
@@ -377,6 +384,7 @@ fn clip_row(r: &rusqlite::Row) -> rusqlite::Result<ClipSummary> {
         people: organize::parse_names(r.get(14)?),
         tags: organize::parse_names(r.get(15)?),
         prep_error: r.get(16)?,
+        file_missing: r.get(17)?,
     })
 }
 
@@ -457,6 +465,8 @@ async fn clip(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
 ) -> Result<Json<ClipDetail>, ApiError> {
+    // Opening a clip is a good moment to notice its file went away.
+    crate::files::check_missing(&core, Some(id));
     let detail = core.db(|c| {
         let sql = format!(
             "select {}, c.notes, c.container, c.file_path from clip c
@@ -593,6 +603,32 @@ async fn bulk_remove(
     ))
 }
 
+async fn trash_list(State(core): State<AppState>) -> ApiResult<Vec<crate::trash::Item>> {
+    Ok(Json(crate::trash::list(&core)?))
+}
+
+async fn trash_restore(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+) -> ApiResult<serde_json::Value> {
+    let clip = crate::trash::restore(&core, id).map_err(bad)?;
+    Ok(Json(serde_json::json!({ "id": clip })))
+}
+
+#[derive(Deserialize)]
+struct EmptyBody {
+    ids: Option<Vec<i64>>,
+}
+
+async fn trash_empty(
+    State(core): State<AppState>,
+    Json(b): Json<EmptyBody>,
+) -> ApiResult<crate::trash::Emptied> {
+    Ok(Json(
+        crate::trash::empty(&core, b.ids.as_deref()).map_err(bad)?,
+    ))
+}
+
 async fn set_clip_people(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
@@ -691,8 +727,10 @@ async fn presets(State(core): State<AppState>) -> ApiResult<Vec<Preset>> {
 }
 
 fn export_info(core: &Core, id: i64) -> Result<crate::export::ClipInfo, ApiError> {
-    jobs::export_info(core, id)?
-        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))
+    let info = jobs::export_info(core, id)?
+        .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "no such clip".into()))?;
+    crate::files::require_file(core, id, &info.src).map_err(bad)?;
+    Ok(info)
 }
 
 fn check_settings(s: &crate::export::Settings) -> Result<(), ApiError> {
@@ -871,6 +909,43 @@ async fn delete_tag(
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// Move the files of clips whose game changed. Returns how many kept their
+/// old place because a job was using them.
+fn sync_files(core: &Core, ids: &[i64]) -> usize {
+    ids.iter()
+        .filter(|&&id| {
+            matches!(
+                crate::files::sync_file_name(core, id),
+                Ok(crate::files::Synced::Kept(_)) | Err(_)
+            )
+        })
+        .count()
+}
+
+async fn rename_game(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<TagBody>,
+) -> ApiResult<serde_json::Value> {
+    let ids = change(&core, |c| organize::rename_game(c, id, &b.name))?;
+    let kept = sync_files(&core, &ids);
+    Ok(Json(
+        serde_json::json!({ "clips": ids.len(), "filesKept": kept }),
+    ))
+}
+
+async fn merge_game(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<MergeBody>,
+) -> ApiResult<serde_json::Value> {
+    let ids = change(&core, |c| organize::merge_game(c, id, b.into))?;
+    let kept = sync_files(&core, &ids);
+    Ok(Json(
+        serde_json::json!({ "clips": ids.len(), "filesKept": kept }),
+    ))
+}
+
 async fn merge_tag(
     State(core): State<AppState>,
     UrlPath(id): UrlPath<i64>,
@@ -1013,6 +1088,8 @@ struct ImportRequest {
     /// Move each original to the system trash once its copy is verified.
     #[serde(default)]
     delete_originals: bool,
+    /// Import into this game instead of the one the folder names.
+    game: Option<String>,
 }
 
 /// Queue imports for inbox files. Only paths currently listed as new are
@@ -1022,12 +1099,19 @@ async fn import(
     Json(req): Json<ImportRequest>,
 ) -> ApiResult<serde_json::Value> {
     let listed = inbox::entries(&core);
+    let game = match req.game.as_deref() {
+        Some(g) => Some(organize::clean_name(g).map_err(|e| bad(e.to_string()))?),
+        None => None,
+    };
     let mut queued = 0;
     for path in &req.paths {
         let Some(entry) = listed.iter().find(|e| &e.path == path) else {
             return Err(bad(format!("not in the inbox: {path}")));
         };
-        if entry.status != inbox::Status::New && entry.status != inbox::Status::Error {
+        if !matches!(
+            entry.status,
+            inbox::Status::New | inbox::Status::Error | inbox::Status::Missing
+        ) {
             continue;
         }
         jobs::record_import(&core, &entry.path, &Ok(None), false);
@@ -1035,7 +1119,7 @@ async fn import(
             &core,
             &jobs::JobKind::Import {
                 path: entry.path.clone(),
-                game: entry.game.clone(),
+                game: game.clone().unwrap_or_else(|| entry.game.clone()),
                 delete_original: req.delete_originals,
                 uploaded: false,
             },

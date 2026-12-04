@@ -116,8 +116,8 @@
     oncancel={() => (removing = false)}
   >
     <p>
-      {n} leave the library with their people, tags, cuts and mix. The library files move to the library's trash folder. Exports
-      already made are not touched.
+      {n} leave the library. The files move to Trash, where Restore brings each back with its people, tags, cuts and mix.
+      Exports already made are not touched.
     </p>
     <p>The originals in your watched folders stay hidden from the inbox, so they are not imported again by mistake.</p>
   </Confirm>

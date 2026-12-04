@@ -315,6 +315,66 @@ pub fn merge_tag(c: &Connection, from: i64, into: i64) -> OrgResult<Tag> {
     tag(c, into)
 }
 
+fn game_clips(c: &Connection, id: i64) -> OrgResult<Vec<i64>> {
+    let ids = c
+        .prepare("select id from clip where game_id = ?1")?
+        .query_map([id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(ids)
+}
+
+fn game_exists(c: &Connection, id: i64) -> OrgResult<()> {
+    c.query_row("select 1 from game where id = ?1", [id], |_| Ok(()))
+        .optional()?
+        .ok_or(OrgError::NotFound)
+}
+
+/// Rename a game. Returns its clips, whose files then move to the folder
+/// with the new name.
+pub fn rename_game(c: &Connection, id: i64, name: &str) -> OrgResult<Vec<i64>> {
+    let name = clean_name(name)?;
+    game_exists(c, id)?;
+    let other: Option<i64> = c
+        .query_row(
+            "select id from game where name = ?1 collate nocase and id != ?2",
+            params![name, id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if other.is_some() {
+        return Err(OrgError::Conflict(format!(
+            "game \"{name}\" already exists; merge them instead"
+        )));
+    }
+    c.execute("update game set name = ?1 where id = ?2", params![name, id])?;
+    game_clips(c, id)
+}
+
+/// Move every clip of one game to another and drop the first. Returns the
+/// clips that moved.
+pub fn merge_game(c: &Connection, from: i64, into: i64) -> OrgResult<Vec<i64>> {
+    if from == into {
+        return Err(OrgError::Invalid("cannot merge a game into itself".into()));
+    }
+    game_exists(c, from)?;
+    game_exists(c, into)?;
+    let moved = game_clips(c, from)?;
+    let tx = c.unchecked_transaction()?;
+    tx.execute(
+        "update clip set game_id = ?2 where game_id = ?1",
+        [from, into],
+    )?;
+    tx.execute(
+        "insert or ignore into game_track_label (game_id, idx, label)
+         select ?2, idx, label from game_track_label where game_id = ?1",
+        [from, into],
+    )?;
+    tx.execute("delete from game_track_label where game_id = ?1", [from])?;
+    tx.execute("delete from game where id = ?1", [from])?;
+    tx.commit()?;
+    Ok(moved)
+}
+
 pub fn delete_tag(c: &Connection, id: i64) -> OrgResult<()> {
     let tx = c.unchecked_transaction()?;
     tx.execute("delete from clip_tag where tag_id = ?1", [id])?;

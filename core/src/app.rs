@@ -126,6 +126,8 @@ impl Core {
         crate::jobs::backfill_waveforms(self);
         crate::bake::purge_baked(self);
         crate::upload::purge_orphans(self);
+        crate::files::check_missing(self, None);
+        crate::jobs::clean_export_leftovers(self);
         for _ in 0..workers.max(1) {
             let core = self.clone();
             tokio::spawn(async move { crate::jobs::worker(core).await });
@@ -190,6 +192,21 @@ impl Core {
                 params![hash, name, now()],
             )
         })
+    }
+
+    /// Whether the clip with this content has lost its library file.
+    pub fn clip_file_missing(&self, hash: &str) -> bool {
+        self.db(|c| {
+            c.query_row(
+                "select file_missing from clip where content_hash = ?1 or original_hash = ?1",
+                params![hash],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+        })
+        .ok()
+        .flatten()
+        .unwrap_or(false)
     }
 
     pub fn clip_with_hash(&self, hash: &str) -> Option<i64> {

@@ -376,6 +376,52 @@ async fn imports_a_clip_end_to_end() {
     )
     .await;
     assert_eq!(res["queued"], 0);
+
+    // A library file deleted by hand is noticed, and importing the original
+    // again puts it back.
+    let copy_rel = detail["filePath"].as_str().unwrap().to_string();
+    std::fs::remove_file(s.core.library.resolve(&copy_rel)).unwrap();
+    let detail = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+    assert_eq!(detail["fileMissing"], true);
+    let res = send(
+        &s,
+        post(
+            &format!("/api/clips/{id}/export/estimate"),
+            serde_json::json!({ "output": "joined", "mode": "fast" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(json(res).await["error"], blackbox_core::files::MISSING);
+    s.core.rescan();
+    wait_for("inbox to show the clip's file as missing", async || {
+        let inbox = json(send(&s, get("/api/inbox")).await).await;
+        inbox[0]["status"] == "missing"
+    })
+    .await;
+    let res = json(
+        send(
+            &s,
+            post(
+                "/api/import",
+                serde_json::json!({ "paths": [inbox[0]["path"]] }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["queued"], 1);
+    wait_for("the file to be back", async || {
+        let d = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+        d["fileMissing"] == false
+    })
+    .await;
+    let detail = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+    let back = s.core.library.resolve(detail["filePath"].as_str().unwrap());
+    assert_eq!(std::fs::read(&back).unwrap(), original_bytes);
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    assert_eq!(clips.as_array().unwrap().len(), 1);
+
     let games = json(send(&s, get("/api/games")).await).await;
     assert_eq!(
         games,
@@ -1492,4 +1538,143 @@ async fn file_actions_need_the_desktop_and_known_files() {
     assert_eq!(calls.len(), 2);
     assert!(calls[0].starts_with("open "));
     assert_eq!(calls[1], format!("copy {}", file.display()));
+}
+
+#[tokio::test]
+async fn removed_clips_wait_in_the_trash_and_come_back_whole() {
+    let s = setup();
+    let file = s.core.library.clips_dir().join("Apex").join("ace.mp4");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"not really a video").unwrap();
+    s.core
+        .db(|c| {
+            c.execute_batch(
+                "insert into game (id, name) values (1, 'Apex');
+                 insert into clip (id, game_id, name, file_path, content_hash, added_at, duration_ms, favourite, notes)
+                   values (1, 1, 'ace', 'clips/Apex/ace.mp4', 'h1', '2026-01-01', 60000, 1, 'clutch');
+                 insert into audio_track (clip_id, idx, label, gain, muted) values (1, 0, 'Game', 0.5, 0), (1, 1, 'Mic', 1.0, 1);
+                 insert into segment (clip_id, position, start_ms, end_ms) values (1, 0, 1000, 9000);
+                 insert into tag (id, name) values (1, 'win');
+                 insert into clip_tag (clip_id, tag_id) values (1, 1);
+                 insert into person (id, name) values (1, 'Sam');
+                 insert into clip_person (clip_id, person_id) values (1, 1);",
+            )
+        })
+        .unwrap();
+    let res = send(&s, request("DELETE", "/api/clips/1", serde_json::json!({}))).await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!file.exists());
+
+    let items = json(send(&s, get("/api/trash")).await).await;
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["name"], "ace");
+    assert_eq!(items[0]["game"], "Apex");
+    assert_eq!(items[0]["restorable"], true);
+    let tid = items[0]["id"].as_i64().unwrap();
+
+    // A file from an older version, with no details kept.
+    let trash = s.core.library.root.join("trash").join("clips");
+    std::fs::write(trash.join("old.mp4"), b"old").unwrap();
+    let items = json(send(&s, get("/api/trash")).await).await;
+    assert_eq!(items.as_array().unwrap().len(), 2);
+    assert_eq!(items[1]["restorable"], false);
+
+    let res = send(
+        &s,
+        request(
+            "POST",
+            &format!("/api/trash/{tid}/restore"),
+            serde_json::json!({}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    let id = json(res).await["id"].as_i64().unwrap();
+    assert!(file.exists(), "the file is back in its game folder");
+    let clip = json(send(&s, get(&format!("/api/clips/{id}"))).await).await;
+    assert_eq!(clip["name"], "ace");
+    assert_eq!(clip["favourite"], true);
+    assert_eq!(clip["notes"], "clutch");
+    assert_eq!(clip["tags"], serde_json::json!(["win"]));
+    assert_eq!(clip["people"], serde_json::json!(["Sam"]));
+    assert_eq!(clip["segments"][0]["startMs"], 1000);
+    assert_eq!(clip["tracks"][0]["gain"], 0.5);
+    assert_eq!(clip["tracks"][1]["muted"], true);
+    let hidden: i64 = s
+        .core
+        .db(|c| c.query_row("select count(*) from dismissed", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(hidden, 0, "the original shows in the inbox again");
+
+    let res = send(
+        &s,
+        request("POST", "/api/trash/empty", serde_json::json!({})),
+    )
+    .await;
+    assert_eq!(json(res).await["files"], 1);
+    assert!(std::fs::read_dir(&trash).unwrap().next().is_none());
+    assert_eq!(
+        json(send(&s, get("/api/trash")).await).await,
+        serde_json::json!([])
+    );
+}
+
+#[tokio::test]
+async fn games_can_be_renamed_and_merged_with_their_files() {
+    let s = setup();
+    for (dir, name) in [("Apex", "a"), ("apex legends", "b")] {
+        let f = s
+            .core
+            .library
+            .clips_dir()
+            .join(dir)
+            .join(format!("{name}.mp4"));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, name).unwrap();
+    }
+    s.core
+        .db(|c| {
+            c.execute_batch(
+                "insert into game (id, name) values (1, 'Apex'), (2, 'apex legends');
+                 insert into clip (id, game_id, name, file_path, content_hash, added_at)
+                   values (1, 1, 'a', 'clips/Apex/a.mp4', 'h1', '2026-01-01'),
+                          (2, 2, 'b', 'clips/apex legends/b.mp4', 'h2', '2026-01-01');",
+            )
+        })
+        .unwrap();
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            "/api/games/2",
+            serde_json::json!({ "name": "APEX" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::CONFLICT);
+    let res = send(
+        &s,
+        request(
+            "PATCH",
+            "/api/games/2",
+            serde_json::json!({ "name": "Apex Legends" }),
+        ),
+    )
+    .await;
+    assert_eq!(json(res).await["clips"], 1);
+    assert!(s.core.library.resolve("clips/Apex Legends/b.mp4").is_file());
+
+    let res = send(
+        &s,
+        post("/api/games/1/merge", serde_json::json!({ "into": 2 })),
+    )
+    .await;
+    assert_eq!(json(res).await["clips"], 1);
+    let games = json(send(&s, get("/api/games")).await).await;
+    assert_eq!(
+        games,
+        serde_json::json!([{ "id": 2, "name": "Apex Legends", "count": 2 }])
+    );
+    assert!(s.core.library.resolve("clips/Apex Legends/a.mp4").is_file());
+    assert!(!s.core.library.clips_dir().join("Apex").exists());
 }

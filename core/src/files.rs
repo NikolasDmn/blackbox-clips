@@ -92,3 +92,47 @@ pub fn sync_file_name(core: &Core, clip_id: i64) -> rusqlite::Result<Synced> {
     core.emit(Event::Library);
     Ok(Synced::Renamed)
 }
+
+/// Mark clips whose library file is gone, and clear the mark once it is
+/// back. Checks one clip, or all of them. Returns how many are missing.
+pub fn check_missing(core: &Core, clip_id: Option<i64>) -> usize {
+    let rows: Vec<(i64, String, bool)> = core
+        .db(|c| {
+            c.prepare("select id, file_path, file_missing from clip where ?1 is null or id = ?1")?
+                .query_map([clip_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut missing = 0;
+    let mut changed = false;
+    for (id, rel, was) in rows {
+        let gone = !core.library.resolve(&rel).is_file();
+        missing += gone as usize;
+        if gone != was {
+            changed = true;
+            let _ = core.db(|c| {
+                c.execute(
+                    "update clip set file_missing = ?2 where id = ?1",
+                    params![id, gone],
+                )
+            });
+        }
+    }
+    if changed {
+        core.emit(Event::Library);
+        core.emit(Event::Inbox);
+    }
+    missing
+}
+
+/// What an export or bake says when the clip's library file is gone.
+pub const MISSING: &str = "the clip's file is missing from the library folder";
+
+/// Fail with [`MISSING`], and mark the clip, if its file is gone.
+pub fn require_file(core: &Core, clip_id: i64, file: &Path) -> Result<(), String> {
+    if file.is_file() {
+        return Ok(());
+    }
+    check_missing(core, Some(clip_id));
+    Err(MISSING.into())
+}

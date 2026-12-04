@@ -481,6 +481,19 @@ async fn import(
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
+    // The inbox may already know this file is in the library. Then there is
+    // nothing to copy, unless the library's copy went missing.
+    if let Some(hash) = crate::inbox::known_hash(core, src) {
+        if core.clip_with_hash(&hash).is_some() && !core.clip_file_missing(&hash) {
+            core.emit(Event::Inbox);
+            return Ok(if delete_original {
+                delete_verified_original(core, src, &hash).await
+            } else {
+                None
+            });
+        }
+    }
+
     let dir = core.library.clips_dir().join(safe_name(game));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let dest = free_path(&dir, &safe_name(&stem), &safe_name(&ext));
@@ -517,6 +530,33 @@ async fn import(
         Err(CopyError::Cancelled) => return Err("cancelled".into()),
         Err(e) => return Err(e.to_string()),
     };
+
+    // A clip that lost its library file gets this copy in its place.
+    let relinked = core
+        .db(|c| {
+            let rel = core.library.relative(&copied.path).unwrap_or_default();
+            c.query_row(
+                "update clip set file_path = ?2, file_missing = 0
+                 where content_hash = ?1 and file_missing = 1
+                 returning id, cache_ready",
+                params![copied.hash, rel],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
+            )
+            .optional()
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some((clip_id, cache_ready)) = relinked {
+        if !cache_ready {
+            enqueue(core, &JobKind::BuildCache { clip_id }).map_err(|e| e.to_string())?;
+        }
+        core.emit(Event::Library);
+        core.emit(Event::Inbox);
+        return Ok(if delete_original {
+            delete_verified_original(core, src, &copied.hash).await
+        } else {
+            None
+        });
+    }
 
     // Our own fresh copy can go if the content is already in the library.
     if core.clip_with_hash(&copied.hash).is_some() {
@@ -882,6 +922,38 @@ pub fn export_info(core: &Core, clip_id: i64) -> rusqlite::Result<Option<export:
 
 /// Pick a free output name and create it empty, so two exports running at
 /// once never pick the same one.
+/// Name of an export being rendered: `.export-<job>.part.mp4`.
+pub(crate) const PARTIAL_PREFIX: &str = ".export-";
+pub(crate) const PARTIAL_SUFFIX: &str = ".part.mp4";
+
+/// Remove what an interrupted export left in the exports folder: partial
+/// files, the empty placeholder older versions reserved next to them, and
+/// game folders left empty. Runs before the job workers start.
+pub fn clean_export_leftovers(core: &Core) {
+    let Ok(games) = std::fs::read_dir(core.library.exports_dir()) else {
+        return;
+    };
+    for g in games.flatten() {
+        let dir = g.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        for f in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = f.file_name().to_string_lossy().into_owned();
+            let Some(stem) = name.strip_suffix(PARTIAL_SUFFIX) else {
+                continue;
+            };
+            let _ = std::fs::remove_file(f.path());
+            // Before this version the final name was reserved up front.
+            let placeholder = dir.join(format!("{stem}.mp4"));
+            if std::fs::metadata(&placeholder).is_ok_and(|m| m.len() == 0) {
+                let _ = std::fs::remove_file(placeholder);
+            }
+        }
+        let _ = std::fs::remove_dir(&dir);
+    }
+}
+
 fn reserve(dir: &Path, stem: &str) -> std::io::Result<PathBuf> {
     loop {
         let path = free_path(dir, stem, "mp4");
@@ -923,18 +995,15 @@ async fn run_export(
     let info = export_info(core, clip_id)
         .map_err(|e| e.to_string())?
         .ok_or("the clip was removed")?;
+    crate::files::require_file(core, clip_id, &info.src)?;
     let dir = core.library.exports_dir().join(safe_name(&info.game));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let tmp = core.library.tmp_dir();
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    let out = reserve(&dir, &safe_name(&export::output_stem(&info.name, part)))
-        .map_err(|e| e.to_string())?;
-    let stem = out
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let partial = dir.join(format!("{stem}.part.mp4"));
+    // The partial file sits next to the export so the final rename stays on
+    // one drive. Its name marks it for cleanup after a crash, and the real
+    // name is only taken once the render worked.
+    let partial = dir.join(format!("{}{}{PARTIAL_SUFFIX}", PARTIAL_PREFIX, ctx.id));
     let list = tmp.join(format!("concat-{}.txt", ctx.id));
     let log = export::passlog(&tmp, ctx.id);
 
@@ -945,11 +1014,18 @@ async fn run_export(
         Ok(note) => note,
         Err(e) => {
             let _ = std::fs::remove_file(&partial);
-            let _ = std::fs::remove_file(&out);
+            // Only goes if nothing else is in it.
+            let _ = std::fs::remove_dir(&dir);
             return Err(e);
         }
     };
-    std::fs::rename(&partial, &out).map_err(|e| e.to_string())?;
+    let out = reserve(&dir, &safe_name(&export::output_stem(&info.name, part)))
+        .map_err(|e| e.to_string())?;
+    if let Err(e) = std::fs::rename(&partial, &out) {
+        let _ = std::fs::remove_file(&partial);
+        let _ = std::fs::remove_file(&out);
+        return Err(e.to_string());
+    }
     let settings_json = serde_json::to_string(settings).unwrap_or_default();
     let mode = match settings.mode {
         export::CutMode::Fast => "fast",
@@ -1045,6 +1121,32 @@ pub(crate) async fn render(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn export_leftovers_are_cleaned_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::Library::open_in(dir.path().join("lib"), dir.path().join("data")).unwrap();
+        let core = Core::open(lib, media::Tools::locate(), None).unwrap();
+        let ex = core.library.exports_dir();
+        let apex = ex.join("Apex");
+        let empty = ex.join("Unsorted");
+        std::fs::create_dir_all(&apex).unwrap();
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::write(apex.join("done.mp4"), b"video").unwrap();
+        std::fs::write(apex.join("blank.mp4"), b"").unwrap();
+        // Older versions: a reserved empty name and its partial.
+        std::fs::write(apex.join("ace.mp4"), b"").unwrap();
+        std::fs::write(apex.join("ace.part.mp4"), b"half").unwrap();
+        std::fs::write(apex.join(".export-12.part.mp4"), b"half").unwrap();
+        clean_export_leftovers(&core);
+        let mut left: Vec<String> = std::fs::read_dir(&apex)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["blank.mp4", "done.mp4"]);
+        assert!(!empty.exists());
+    }
 
     #[test]
     fn playback_prep_runs_before_queued_imports() {

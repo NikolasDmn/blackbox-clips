@@ -153,6 +153,9 @@
     try {
       const detail = await api.clip(id);
       clip = detail;
+      if (detail.fileMissing)
+        notice =
+          'The file is missing from the library folder, so export is off. Import the original again to put it back.';
       store.selected = id;
       durationMs = detail.durationMs ?? 0;
       segments = seg.kept(detail.segments, durationMs);
@@ -637,7 +640,7 @@
         {#if saveMode}
           <button onclick={openBake} disabled={!clip}>Bake…</button>
         {/if}
-        <button class="primary" onclick={openExport} disabled={!clip}>Export…</button>
+        <button class="primary" onclick={openExport} disabled={!clip || clip.fileMissing}>Export…</button>
         <PanelToggle
           side="right"
           open={prefs.playerDetails}

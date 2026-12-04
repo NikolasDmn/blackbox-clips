@@ -17,6 +17,7 @@ pub mod relocate;
 pub mod server;
 pub mod settings;
 pub mod token;
+pub mod trash;
 pub mod upload;
 pub mod waveform;
 

@@ -152,7 +152,7 @@
             </a>
           </div>
           <div class="group">
-            <div class="heading">Games</div>
+            <div class="heading row">Games <a class="manage" href="#/organize">Manage</a></div>
             {#each store.games as g (g.id)}
               <button class="item game" class:active={f.game === g.id} onclick={() => store.setGame(g.id)}>
                 <span class="tile">{initials(g.name)}</span>
@@ -268,7 +268,11 @@
             >
               <div class="poster">
                 <img src={thumb(c.id, c.cacheReady)} alt="" loading="lazy" onload={show} onerror={hide} />
-                {#if !c.cacheReady && c.prepError}
+                {#if c.fileMissing}
+                  <span class="badge failed mono" title="The file is missing from the library folder">
+                    file missing
+                  </span>
+                {:else if !c.cacheReady && c.prepError}
                   <span class="badge failed mono" title={c.prepError}>couldn't prepare</span>
                 {:else if !c.cacheReady}
                   <span class="badge preparing mono">preparing</span>
@@ -310,7 +314,12 @@
               {/each}
             </div>
             <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-            {#if store.library?.canReveal}
+            {#if detail.fileMissing}
+              <div class="prep-error small">
+                The file is missing from the library folder. If you still have the original, import it again from the
+                Inbox to put it back. Until then it can play but not export.
+              </div>
+            {:else if store.library?.canReveal}
               <button class="small" onclick={() => detail && void api.reveal({ target: 'clip', id: detail.id })}>
                 Show in folder
               </button>
@@ -340,6 +349,7 @@
     <span>{store.library?.clipCount ?? 0} clips</span>
     <span>{store.activeJobs} jobs running</span>
     <div class="grow"></div>
+    <a class="footlink" href="#/trash">Trash</a>
     {#if store.library?.canReveal}
       <button class="footlink" onclick={() => void api.reveal({ target: 'exports' })}>Exports folder</button>
       <button class="footlink" title="Open the library folder" onclick={() => void api.reveal({ target: 'library' })}>
@@ -361,10 +371,8 @@
     onconfirm={remove}
     oncancel={() => (removing = null)}
   >
-    <p>
-      “{r.name}” leaves the library with its people, tags, cuts and mix. Exports already made are not touched.
-    </p>
-    <p>The library file moves to the library's trash folder, where you can still get it back.</p>
+    <p>“{r.name}” leaves the library. Exports already made are not touched.</p>
+    <p>The file moves to Trash, and Restore there brings it back with its people, tags, cuts and mix.</p>
     {#if removeError}<p class="bad">{removeError}</p>{/if}
   </Confirm>
 {/if}

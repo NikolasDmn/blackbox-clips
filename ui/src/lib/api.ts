@@ -130,6 +130,8 @@ export interface ClipSummary {
   cacheReady: boolean;
   /** Why the playback files could not be built, until a retry works. */
   prepError: string | null;
+  /** The library file is gone; import the original again to put it back. */
+  fileMissing: boolean;
   people: string[];
   tags: string[];
 }
@@ -231,7 +233,7 @@ export interface Source {
   exists: boolean;
 }
 
-export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'error';
+export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'missing' | 'error';
 
 export interface InboxEntry {
   path: string;
@@ -318,6 +320,16 @@ export interface Person {
   count: number;
 }
 
+export interface TrashItem {
+  id: number | null;
+  name: string;
+  game: string;
+  file: string | null;
+  sizeBytes: number | null;
+  removedAt: string | null;
+  restorable: boolean;
+}
+
 export interface Tag {
   id: number;
   name: string;
@@ -365,8 +377,12 @@ export const api = {
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
   setIgnored: (paths: string[], ignored: boolean) =>
     request<{ changed: number }>('POST', '/api/inbox/ignore', { paths, ignored }),
-  importPaths: (paths: string[], deleteOriginals = false) =>
-    request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals }),
+  importPaths: (paths: string[], deleteOriginals = false, game?: string) =>
+    request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals, game }),
+  renameGame: (id: number, name: string) =>
+    request<{ clips: number; filesKept: number }>('PATCH', `/api/games/${id}`, { name }),
+  mergeGame: (id: number, into: number) =>
+    request<{ clips: number; filesKept: number }>('POST', `/api/games/${id}/merge`, { into }),
   pickFolder: (title: string) => request<{ path: string | null }>('POST', '/api/pick-folder', { title }),
   changeLocation: (path: string, mode: 'move' | 'switch') =>
     request<unknown>('POST', '/api/library/location', { path, mode }),
@@ -380,6 +396,10 @@ export const api = {
     ids: number[],
     change: { addTags?: string[]; addPeople?: string[]; favourite?: boolean; game?: string },
   ) => request<{ ok: true; filesKept: number }>('POST', '/api/clips/bulk', { ids, ...change }),
+  trash: () => getJson<TrashItem[]>('/api/trash'),
+  restoreTrash: (id: number) => request<{ id: number }>('POST', `/api/trash/${id}/restore`, {}),
+  emptyTrash: (ids?: number[]) =>
+    request<{ files: number; bytes: number }>('POST', '/api/trash/empty', ids ? { ids } : {}),
   bulkRemove: (ids: number[]) =>
     request<{ removed: number; kept: { id: number; error: string }[] }>('POST', '/api/clips/bulk/remove', { ids }),
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
