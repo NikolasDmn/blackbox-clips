@@ -3,6 +3,7 @@
   // what is lost; the confirm button names the action.
 
   import type { Snippet } from 'svelte';
+  import { escapeLayer } from './escape';
 
   let {
     title,
@@ -21,9 +22,9 @@
     onconfirm: () => void;
     oncancel: () => void;
   } = $props();
-</script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && oncancel()} />
+  $effect(() => escapeLayer(() => oncancel()));
+</script>
 
 <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && oncancel()}>
   <div class="panel dialog" role="alertdialog" aria-label={title}>
