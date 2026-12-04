@@ -2,10 +2,24 @@
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
   import { bytes, channels, codec, date, duration } from '../lib/format';
   import ClipEditor from '../lib/ClipEditor.svelte';
+  import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
 
   let detail = $state<ClipDetail | null>(null);
+  let removing = $state<ClipDetail | null>(null);
+  let removeError = $state('');
+
+  async function remove() {
+    if (!removing) return;
+    try {
+      await api.deleteClip(removing.id);
+      if (store.selected === removing.id) store.selected = null;
+      removing = null;
+    } catch (e) {
+      removeError = e instanceof Error ? e.message : String(e);
+    }
+  }
   let reported = false;
 
   const f = $derived(store.filter);
@@ -243,6 +257,9 @@
           <button class="primary" onclick={() => detail && store.openClip(detail.id)} disabled={!detail.cacheReady}>
             {detail.cacheReady ? 'Open' : 'Preparing…'}
           </button>
+          <button class="link remove" onclick={() => ((removing = detail), (removeError = ''))}>
+            Remove from library…
+          </button>
         {:else}
           <p class="muted small">Select a clip to see its details.</p>
         {/if}
@@ -259,7 +276,38 @@
   </footer>
 </div>
 
+{#if removing}
+  {@const r = removing}
+  <Confirm
+    title="Remove from library"
+    action="Remove clip"
+    danger
+    onconfirm={remove}
+    oncancel={() => (removing = null)}
+  >
+    <p>
+      “{r.name}” leaves the library with its people, tags, cuts and mix. Exports already made are not touched.
+    </p>
+    <p>The library file moves to the library's trash folder, where you can still get it back.</p>
+    {#if removeError}<p class="bad">{removeError}</p>{/if}
+  </Confirm>
+{/if}
+
 <style>
+  .remove {
+    background: none;
+    border: 0;
+    color: var(--muted);
+    font-size: 12px;
+    padding: 0;
+    align-self: flex-start;
+  }
+  .remove:hover {
+    color: var(--bad);
+  }
+  .bad {
+    color: var(--bad);
+  }
   .app {
     height: 100vh;
     display: flex;

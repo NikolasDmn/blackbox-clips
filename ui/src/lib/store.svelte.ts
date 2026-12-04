@@ -37,6 +37,9 @@ class Store {
   /** When the user asked to open a clip, for the click-to-playing time. */
   openRequestedAt: number | null = null;
 
+  /** Files dropped on the window or picked, waiting for the import dialog. */
+  dropped = $state<File[]>([]);
+
   openClip(id: number): void {
     this.openRequestedAt = performance.now();
     window.location.hash = `#/clip/${id}`;
