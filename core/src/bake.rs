@@ -113,7 +113,8 @@ pub(crate) async fn run(ctx: &JobCtx, clip_id: i64, mode: CutMode) -> Result<(),
     let expect_tracks = export::tracks_out(&info, &s);
     let kept: i64 = info.segments.iter().map(|x| x.end_ms - x.start_ms).sum();
 
-    // 1. Render into the library's tmp folder.
+    // 1. Render into the app's tmp folder (in the data folder, which may be
+    //    on another drive than the library).
     let tmp = core.library.tmp_dir();
     std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let rendered = tmp.join(format!("bake-{}.mp4", ctx.id));
@@ -181,7 +182,7 @@ pub(crate) async fn run(ctx: &JobCtx, clip_id: i64, mode: CutMode) -> Result<(),
     } else {
         None
     };
-    if let Err(e) = std::fs::rename(&rendered, &final_path) {
+    if let Err(e) = crate::copy::move_file(&rendered, &final_path) {
         // Put the previous version back where it was.
         if let Some(p) = &kept_copy {
             let _ = std::fs::rename(p, &old);
