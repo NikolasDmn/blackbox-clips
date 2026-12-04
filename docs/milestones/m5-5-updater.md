@@ -22,3 +22,7 @@ If the private key is lost, installed copies can't take updates any more; they w
 2. Start 0.6.0. Within a few seconds the notice shows 0.6.1 with its notes.
 3. Press Later; it goes away. Settings > Updates still offers Update and restart.
 4. Press Update and restart. A progress bar runs, the installer runs without questions, and 0.6.1 opens with the library as it was.
+
+## Where updates live
+
+This repository is private, and GitHub answers 404 to anyone not signed in, so the app can't read its releases. The release workflow also publishes the installer, its `.sig` and `latest.json` to the public repository `NikolasDmn/blackbox-clips-releases`, using the `RELEASES_TOKEN` secret (a fine-grained token with Contents: read and write on that repository only). The app's endpoint points there. The quick `signing-key` job also checks that the token can write there.

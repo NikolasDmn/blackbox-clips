@@ -15,6 +15,11 @@ on:
 permissions:
   contents: write
 
+# This repository is private, so installed copies read updates from a public
+# repository that holds only the installers and latest.json.
+env:
+  UPDATES_REPO: NikolasDmn/blackbox-clips-releases
+
 jobs:
   # Takes under a minute, so a bad secret fails here instead of after the
   # whole Windows build.
@@ -27,6 +32,19 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: .github/scripts/check-signing-key.sh
+      - name: Check access to the updates repository
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::Add the RELEASES_TOKEN secret (a token that can write releases in $UPDATES_REPO)."
+            exit 1
+          fi
+          if [ "$(gh api "repos/$UPDATES_REPO" --jq .permissions.push)" != "true" ]; then
+            echo "::error::RELEASES_TOKEN can't write to $UPDATES_REPO, or the repository doesn't exist."
+            exit 1
+          fi
+          echo "RELEASES_TOKEN can publish to $UPDATES_REPO."
 
   windows-installer:
     needs: signing-key
@@ -82,7 +100,7 @@ jobs:
         shell: bash
         env:
           TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
+          REPO: ${{ env.UPDATES_REPO }}
         run: |
           version=${TAG#v}
           mkdir -p out
@@ -127,3 +145,15 @@ jobs:
             fi
           fi
           gh release upload "$TAG" out/*.exe out/*.exe.sig out/latest.json --clobber
+      - name: Publish for the updater
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          notes=docs/releases/$TAG.md
+          [ -f "$notes" ] || notes=/dev/null
+          if ! gh release view "$TAG" -R "$UPDATES_REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" -R "$UPDATES_REPO" --title "Blackbox Clips ${TAG#v}" --notes-file "$notes"
+          fi
+          gh release upload "$TAG" -R "$UPDATES_REPO" out/*.exe out/*.exe.sig out/latest.json --clobber
