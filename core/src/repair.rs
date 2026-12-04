@@ -53,6 +53,8 @@ pub struct Run {
     pub len: u64,
     pub start: f64,
     pub end: f64,
+    /// The index's samples in this run: offset in the run, size, time.
+    pub samples: Vec<(u64, u64, f64)>,
 }
 
 /// Group the video packets (`pts_time,size,pos` lines from ffprobe) into
@@ -73,6 +75,7 @@ pub fn runs_from_packets(csv: &str) -> Vec<Run> {
     for (t, size, pos) in pk {
         match runs.last_mut() {
             Some((r, n)) if r.pos + r.len == pos => {
+                r.samples.push((r.len, size, t));
                 r.len += size;
                 r.start = r.start.min(t);
                 r.end = r.end.max(t);
@@ -84,6 +87,7 @@ pub fn runs_from_packets(csv: &str) -> Vec<Run> {
                     len: size,
                     start: t,
                     end: t,
+                    samples: vec![(0, size, t)],
                 },
                 1,
             )),
@@ -238,7 +242,17 @@ pub fn place(units: &[Unit], runs: &[Run]) -> Vec<(Unit, f64)> {
         let r = &runs[k];
         let count = (j - i) as f64;
         for (n, u) in units[i..j].iter().enumerate() {
-            out.push((*u, r.start + (r.end - r.start) * n as f64 / count));
+            // Where the index got this frame right, use its exact time.
+            let inside = u.start - offsets[k];
+            let exact = r
+                .samples
+                .binary_search_by_key(&inside, |s| s.0)
+                .ok()
+                .map(|x| r.samples[x])
+                .filter(|s| s.1 == u.end - u.start)
+                .map(|s| s.2);
+            let spread = r.start + (r.end - r.start) * n as f64 / count;
+            out.push((*u, exact.unwrap_or(spread)));
         }
         i = j;
     }
@@ -467,6 +481,7 @@ mod tests {
         assert_eq!((runs[0].pos, runs[0].len), (100, 20));
         assert_eq!((runs[0].start, runs[0].end), (0.0, 1.0));
         assert_eq!((runs[1].start, runs[1].end), (1.0, 2.0));
+        assert_eq!(runs[1].samples, vec![(0, 10, 1.0), (10, 10, 1.5)]);
     }
 
     #[test]
@@ -477,12 +492,14 @@ mod tests {
                 len: 100,
                 start: 0.0,
                 end: 1.0,
+                samples: vec![],
             },
             Run {
                 pos: 500,
                 len: 100,
                 start: 1.0,
                 end: 2.0,
+                samples: vec![(50, 10, 1.6), (60, 5, 1.8)],
             },
         ];
         let u = |start, key| Unit {
@@ -500,7 +517,7 @@ mod tests {
         ];
         let placed = place(&units, &runs);
         let times: Vec<f64> = placed.iter().map(|p| p.1).collect();
-        assert_eq!(times, vec![0.25, 0.5, 0.75, 1.0, 1.5]);
+        assert_eq!(times, vec![0.25, 0.5, 0.75, 1.0, 1.6]);
         assert!(placed[0].0.key);
     }
 }
