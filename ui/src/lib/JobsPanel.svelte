@@ -21,6 +21,16 @@
 
 <div class="panel jobs">
   <span class="title">Jobs</span>
+  {#if store.jobs.length}
+    <div class="tools">
+      {#if store.activeJobs > 1}
+        <button class="small" onclick={() => api.cancelAllJobs().catch(() => {})}>Cancel all</button>
+      {/if}
+      {#if store.jobs.some((j) => j.state !== 'queued' && j.state !== 'running')}
+        <button class="small" onclick={() => api.clearJobs().catch(() => {})}>Clear finished</button>
+      {/if}
+    </div>
+  {/if}
   <div class="scroll">
     {#each store.jobs as job (job.id)}
       <div class="job">
@@ -62,6 +72,16 @@
 </div>
 
 <style>
+  .tools {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+    margin-bottom: 8px;
+  }
+  .tools button {
+    font-size: 12px;
+    padding: 1px 8px;
+  }
   .jobs {
     position: absolute;
     top: calc(100% + 14px);

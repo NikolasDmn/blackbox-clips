@@ -75,15 +75,17 @@ fn prune(conn: &Connection, library: &Library) {
         "delete from job where state in ('done', 'failed', 'cancelled') and updated_at < ?1",
         [cutoff.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)],
     );
-    let log = library.logs_dir().join("timing.log");
-    if std::fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
-        if let Ok(text) = std::fs::read_to_string(&log) {
-            let half = text.len() / 2;
-            let cut = text.as_bytes()[half..]
-                .iter()
-                .position(|&b| b == b'\n')
-                .map_or(text.len(), |i| half + i + 1);
-            let _ = std::fs::write(&log, &text[cut..]);
+    for name in ["timing.log", "app.log"] {
+        let log = library.logs_dir().join(name);
+        if std::fs::metadata(&log).is_ok_and(|m| m.len() > MAX_LOG_BYTES) {
+            if let Ok(text) = std::fs::read_to_string(&log) {
+                let half = text.len() / 2;
+                let cut = text.as_bytes()[half..]
+                    .iter()
+                    .position(|&b| b == b'\n')
+                    .map_or(text.len(), |i| half + i + 1);
+                let _ = std::fs::write(&log, &text[cut..]);
+            }
         }
     }
 }
@@ -150,6 +152,21 @@ impl Core {
     pub fn with_db<T>(&self, f: impl FnOnce(&Connection) -> T) -> T {
         let conn = self.db.lock().unwrap_or_else(|e| e.into_inner());
         f(&conn)
+    }
+
+    /// Add a line to `logs/app.log` in the data folder, for when something
+    /// goes wrong and someone needs to see why. Never fails.
+    pub fn log(&self, msg: &str) {
+        use std::io::Write;
+        let dir = self.library.logs_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("app.log"))
+        {
+            let _ = writeln!(f, "{} {}", now(), msg.replace('\n', " "));
+        }
     }
 
     pub fn emit(&self, event: Event) {

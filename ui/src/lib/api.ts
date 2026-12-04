@@ -222,7 +222,21 @@ export interface ExportEstimate {
 
 /** A file or folder to show or copy, named by what it is. */
 export type FileTarget =
-  { target: 'clip'; id: number } | { target: 'export'; id: number } | { target: 'exports' } | { target: 'library' };
+  | { target: 'clip'; id: number }
+  | { target: 'export'; id: number }
+  | { target: 'exports' }
+  | { target: 'library' }
+  | { target: 'data' }
+  | { target: 'logs' };
+
+export interface About {
+  version: string;
+  /** First line of `ffmpeg -version`, or why it could not run. */
+  ffmpeg: string;
+  ffmpegPath: string;
+  dataDir: string;
+  logsDir: string;
+}
 
 export interface ExportRow {
   id: number;
@@ -437,6 +451,9 @@ export const api = {
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
   jobs: () => getJson<Job[]>('/api/jobs'),
   cancelJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/cancel`, {}),
+  cancelAllJobs: () => request<{ cancelled: number }>('POST', '/api/jobs/cancel-all', {}),
+  clearJobs: () => request<{ cleared: number }>('POST', '/api/jobs/clear', {}),
+  about: () => getJson<About>('/api/about'),
   reveal: (t: FileTarget) => request<unknown>('POST', '/api/files/reveal', t),
   copyFile: (t: FileTarget) => request<unknown>('POST', '/api/files/copy', t),
   retryJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/retry`, {}),
