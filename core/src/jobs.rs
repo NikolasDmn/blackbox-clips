@@ -206,7 +206,16 @@ fn claim(core: &Core) -> Option<(i64, JobKind)> {
         let tx = c.unchecked_transaction()?;
         let next: Option<(i64, String)> = tx
             .query_row(
-                "select id, payload from job where state = 'queued' order by id limit 1",
+                // Playback prep first so a clip plays soon after its import,
+                // even behind a long queue of imports.
+                "select id, payload from job where state = 'queued'
+                 order by case kind
+                   when 'build_cache' then 0
+                   when 'export' then 1
+                   when 'bake' then 1
+                   when 'waveforms' then 3
+                   else 2 end, id
+                 limit 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -909,4 +918,36 @@ pub(crate) async fn render(
         }
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playback_prep_runs_before_queued_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = crate::Library::open(dir.path()).unwrap();
+        let core = Core::open(lib, media::Tools::locate(), None).unwrap();
+        for i in 0..3 {
+            enqueue(
+                &core,
+                &JobKind::Import {
+                    path: format!("/x/{i}.mp4"),
+                    game: "g".into(),
+                    delete_original: false,
+                },
+            )
+            .unwrap();
+        }
+        enqueue(&core, &JobKind::Waveforms { clip_id: 9 }).unwrap();
+        enqueue(&core, &JobKind::BuildCache { clip_id: 7 }).unwrap();
+        let kinds: Vec<&str> = std::iter::from_fn(|| claim(&core))
+            .map(|(_, k)| k.name())
+            .collect();
+        assert_eq!(
+            kinds,
+            ["build_cache", "import", "import", "import", "waveforms"]
+        );
+    }
 }
