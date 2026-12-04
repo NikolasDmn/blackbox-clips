@@ -3,7 +3,7 @@
   // quality warning; this only collects choices and shows the result.
 
   import { onMount } from 'svelte';
-  import { api, type ClipDetail, type ExportEstimate, type ExportSettings, type Preset } from './api';
+  import { api, type TrackMix, type ClipDetail, type ExportEstimate, type ExportSettings, type Preset } from './api';
   import { bytes } from './format';
   import { store } from './store.svelte';
   import { timecode } from './segments';
@@ -11,13 +11,14 @@
   let {
     clip,
     segmentCount,
-    mixDirty,
+    mix,
     onclose,
     ondone,
   }: {
     clip: ClipDetail;
     segmentCount: number;
-    mixDirty: boolean;
+    /** The player's current mix; the export uses it as heard. */
+    mix: TrackMix[];
     onclose: () => void;
     ondone: (msg: string) => void;
   } = $props();
@@ -74,7 +75,7 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
   $effect(() => {
-    const s = $state.snapshot(settings);
+    const s = { ...$state.snapshot(settings), mix: $state.snapshot(mix) };
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const mine = ++seq;
@@ -95,7 +96,7 @@
   async function run() {
     busy = true;
     try {
-      const { queued } = await api.startExport(clip.id, $state.snapshot(settings));
+      const { queued } = await api.startExport(clip.id, { ...$state.snapshot(settings), mix: $state.snapshot(mix) });
       try {
         if (presetId !== null) localStorage.setItem(`${PRESET_KEY}.${clip.gameId}`, String(presetId));
       } catch {
@@ -110,7 +111,7 @@
   }
 
   const warning = $derived(store.settings?.sizeWarnings === false ? null : (estimate?.warning ?? null));
-  const mutedCount = $derived(clip.tracks.filter((t) => t.muted).length);
+  const mutedCount = $derived(mix.filter((t) => t.muted).length);
   const mb = (n: number) => `${n.toFixed(1)} MB`;
 </script>
 
@@ -136,7 +137,8 @@
         <fieldset>
           <legend>Audio</legend>
           <label><input type="radio" bind:group={settings.mixdown} value={false} /> Keep tracks separate</label>
-          <label><input type="radio" bind:group={settings.mixdown} value={true} /> Mix down to one track</label>
+          <label><input type="radio" bind:group={settings.mixdown} value={true} /> Squash tracks into one</label>
+          <p class="muted small hint">Uses each track's volume, mute and solo as set in the player right now.</p>
           {#if mutedCount > 0}
             <label class="muted small">
               <input type="checkbox" bind:checked={settings.keepMuted} /> Keep {mutedCount} muted track{mutedCount === 1
@@ -297,9 +299,6 @@
           {/if}
         {:else}
           <p class="muted small">Working it out…</p>
-        {/if}
-        {#if mixDirty}
-          <p class="small warn">The export uses the saved mix. Save the mix first to include your latest changes.</p>
         {/if}
         {#if error}<div class="error mono">{error}</div>{/if}
         <div class="grow"></div>
@@ -466,8 +465,8 @@
     color: var(--bad);
     font-size: 12px;
   }
-  .warn {
-    color: var(--warn);
+  .hint {
+    margin: 0 0 0 22px;
   }
   .grow {
     flex: 1;

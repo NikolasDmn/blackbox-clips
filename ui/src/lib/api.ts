@@ -183,6 +183,8 @@ export interface ExportSettings {
   sizeLimitMb: number | null;
   videoKbps: number | null;
   audioKbps: number;
+  /** The player's current mix, used instead of the saved one. */
+  mix?: TrackMix[];
 }
 
 export interface QualityWarning {

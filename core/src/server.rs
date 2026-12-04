@@ -691,6 +691,13 @@ fn check_settings(s: &crate::export::Settings) -> Result<(), ApiError> {
     if !(32..=512).contains(&s.audio_kbps) {
         return Err(bad("audio bitrate must be between 32 and 512 kbps"));
     }
+    if s.mix
+        .iter()
+        .flatten()
+        .any(|t| !(0.0..=2.0).contains(&t.gain))
+    {
+        return Err(bad("track volume must be between 0 and 200 percent"));
+    }
     Ok(())
 }
 
