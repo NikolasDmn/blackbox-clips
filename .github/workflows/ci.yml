@@ -71,7 +71,7 @@ jobs:
       - name: Test file handling on Windows
         # Copying, cross-drive moves (checkout on D:, temp on C:) and files
         # other programs hold open behave differently here than on Linux.
-        run: cargo test --release -p blackbox-core --lib -- copy:: inbox::
+        run: "cargo test --release -p blackbox-core --lib -- copy:: inbox::"
       - name: Build UI
         working-directory: ui
         run: |
