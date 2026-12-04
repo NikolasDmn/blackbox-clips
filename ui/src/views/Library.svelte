@@ -622,6 +622,10 @@
     background: #1d1e20;
     border: 1px solid #242527;
     border-radius: var(--radius);
+    /* Cards far off screen skip layout and paint, so a library of
+       thousands of clips stays quick without a windowed grid. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 240px;
   }
   .card:hover {
     border-color: var(--line-strong);
