@@ -544,13 +544,16 @@ async fn import(
         Err(e) => return Err(e.to_string()),
     };
 
-    // A clip that lost its library file gets this copy in its place.
+    // A clip that lost its library file gets this copy in its place. The
+    // copy can land on the clip's old path, and a missing-file check may
+    // clear the flag before this runs; that clip is relinked too, or the
+    // copy would be taken for a duplicate below and deleted.
     let relinked = core
         .db(|c| {
             let rel = core.library.relative(&copied.path).unwrap_or_default();
             c.query_row(
                 "update clip set file_path = ?2, file_missing = 0
-                 where content_hash = ?1 and file_missing = 1
+                 where content_hash = ?1 and (file_missing = 1 or file_path = ?2)
                  returning id, cache_ready",
                 params![copied.hash, rel],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),
