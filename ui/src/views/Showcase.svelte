@@ -2,13 +2,14 @@
   // Showcase: watch clips as edited, with big previews and nothing to change.
   // It keeps its own filter so the library view stays as it was.
 
-  import { api, cacheUrl, noFilter, type ClipFilter, type ClipSummary } from '../lib/api';
+  import { api, cacheUrl, noFilter, type ClipFilter, type ClipSort, type ClipSummary } from '../lib/api';
   import { date, duration } from '../lib/format';
   import Header from '../lib/Header.svelte';
   import ShowcasePlayer from '../lib/ShowcasePlayer.svelte';
   import { store } from '../lib/store.svelte';
 
   let filter = $state<ClipFilter>(noFilter());
+  let sort = $state<ClipSort>('recorded');
   let clips = $state<ClipSummary[]>([]);
   let loaded = $state(false);
   let current = $state<number | null>(null);
@@ -20,7 +21,7 @@
   async function refresh() {
     const mine = ++seq;
     try {
-      const list = await api.clips(filter, 'recorded');
+      const list = await api.clips(filter, sort);
       if (mine === seq) {
         clips = list;
         loaded = true;
@@ -33,6 +34,7 @@
   $effect(() => {
     void store.clips;
     void filter;
+    void sort;
     void refresh();
   });
 
@@ -126,6 +128,12 @@
             {#each store.tags as t (t.id)}<option value={t.id}>#{t.name}</option>{/each}
           </select>
         {/if}
+        <select aria-label="Order" bind:value={sort}>
+          <option value="recorded">Newest first</option>
+          <option value="oldest">Oldest first</option>
+          <option value="name">Name</option>
+          <option value="length">Longest first</option>
+        </select>
         <button onclick={playAll} disabled={!playable.length}>Play all</button>
         <label class="muted small"><input type="checkbox" bind:checked={shuffle} /> Shuffle</label>
         <input
