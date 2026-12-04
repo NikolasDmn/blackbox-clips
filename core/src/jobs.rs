@@ -670,11 +670,20 @@ async fn delete_verified_original(core: &Core, src: &Path, hash: &str) -> Option
         return Some("original kept: the library copy was changed by a bake".into());
     };
     let lib_path = core.library.resolve(&lib_file);
-    let (a, b) = (src.to_path_buf(), lib_path.clone());
+    // The source need not be read a third time if the inbox hashed it and
+    // its size and mtime have not changed since. The library copy is always
+    // hashed again.
+    let src_known = crate::inbox::known_hash(core, src).is_some_and(|h| h == hash);
+    let (a, b, want) = (src.to_path_buf(), lib_path.clone(), hash.to_string());
     let same = tokio::task::spawn_blocking(move || {
         let sa = std::fs::metadata(&a).ok()?.len();
         let sb = std::fs::metadata(&b).ok()?.len();
-        Some(sa == sb && crate::copy::hash_file(&a).ok()? == crate::copy::hash_file(&b).ok()?)
+        let src_hash = if src_known {
+            want.clone()
+        } else {
+            crate::copy::hash_file(&a).ok()?
+        };
+        Some(sa == sb && src_hash == want && crate::copy::hash_file(&b).ok()? == want)
     })
     .await
     .ok()

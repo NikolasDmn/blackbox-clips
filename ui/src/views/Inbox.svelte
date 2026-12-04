@@ -1,6 +1,6 @@
 <script lang="ts">
   import { api, VIDEO_EXTS, type InboxEntry, type InboxStatus } from '../lib/api';
-  import { bytes, date, explainError } from '../lib/format';
+  import { bytes, date, duration, explainError } from '../lib/format';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
@@ -141,6 +141,17 @@
         <div class="source">
           <span class="mono path" class:missing={!s.exists}>{s.path}</span>
           {#if !s.exists}<span class="warn small">not found</span>{/if}
+          <label
+            class="small auto"
+            title="New files from this folder are imported as soon as they are finished. Originals are kept."
+          >
+            <input
+              type="checkbox"
+              checked={s.autoImport}
+              onchange={(e) => run(() => api.setAutoImport(s.id, e.currentTarget.checked))}
+            />
+            Import new clips automatically
+          </label>
           <button class="small" onclick={() => run(() => api.removeSource(s.id))}>Remove</button>
         </div>
       {:else}
@@ -222,6 +233,7 @@
               <th>File</th>
               <th>Game</th>
               <th>Modified</th>
+              <th class="num">Length</th>
               <th class="num">Size</th>
               <th>Status</th>
             </tr>
@@ -242,6 +254,7 @@
                 <td class="file" title={e.path}>{e.name}</td>
                 <td>{e.game}</td>
                 <td class="mono small">{date(e.mtimeMs)}</td>
+                <td class="mono small num">{e.durationMs ? duration(e.durationMs) : '–'}</td>
                 <td class="mono small num">{bytes(e.size)}</td>
                 <td class="mono small status {e.status}" title={e.error ?? ''}>
                   {STATUS[e.status]}
@@ -264,7 +277,7 @@
               </tr>
             {:else}
               <tr>
-                <td colspan="6" class="muted empty">
+                <td colspan="7" class="muted empty">
                   {store.sources.length ? 'No new clips.' : 'No folders watched yet.'}
                 </td>
               </tr>
@@ -520,6 +533,12 @@
     display: flex;
     align-items: center;
     gap: 12px;
+  }
+  .auto {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--muted);
   }
   .into {
     display: flex;

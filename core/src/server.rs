@@ -107,7 +107,10 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/tags/{id}/merge", post(merge_tag))
         .route("/api/sources", get(sources).post(add_source))
         .route("/api/sources/pick", post(pick_source))
-        .route("/api/sources/{id}", delete(remove_source))
+        .route(
+            "/api/sources/{id}",
+            delete(remove_source).patch(update_source),
+        )
         .route("/api/inbox", get(inbox_list))
         .route("/api/inbox/rescan", post(rescan))
         .route("/api/inbox/ignore", post(ignore_files))
@@ -955,20 +958,23 @@ async fn merge_tag(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Source {
     id: i64,
     path: String,
     exists: bool,
+    auto_import: bool,
 }
 
 async fn sources(State(core): State<AppState>) -> ApiResult<Vec<Source>> {
     Ok(Json(
-        core.source_paths()
+        core.sources()
             .into_iter()
-            .map(|(id, p)| Source {
-                id,
-                exists: p.is_dir(),
-                path: p.to_string_lossy().into_owned(),
+            .map(|s| Source {
+                id: s.id,
+                exists: s.path.is_dir(),
+                path: s.path.to_string_lossy().into_owned(),
+                auto_import: s.auto_import,
             })
             .collect(),
     ))
@@ -998,6 +1004,30 @@ fn add_source_path(core: &Core, path: &Path) -> Result<(), ApiError> {
     core.rescan.notify_one();
     core.emit(Event::Inbox);
     Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SourcePatch {
+    auto_import: bool,
+}
+
+async fn update_source(
+    State(core): State<AppState>,
+    UrlPath(id): UrlPath<i64>,
+    Json(b): Json<SourcePatch>,
+) -> ApiResult<serde_json::Value> {
+    let n = core.db(|c| {
+        c.execute(
+            "update source set auto_import = ?2 where id = ?1",
+            rusqlite::params![id, b.auto_import],
+        )
+    })?;
+    if n == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "no such folder".into()));
+    }
+    core.rescan();
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 async fn add_source(

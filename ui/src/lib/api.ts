@@ -231,6 +231,8 @@ export interface Source {
   id: number;
   path: string;
   exists: boolean;
+  /** Import new files from this folder without asking. */
+  autoImport: boolean;
 }
 
 export type InboxStatus = 'recording' | 'checking' | 'new' | 'importing' | 'imported' | 'ignored' | 'missing' | 'error';
@@ -241,6 +243,7 @@ export interface InboxEntry {
   game: string;
   size: number;
   mtimeMs: number;
+  durationMs: number | null;
   status: InboxStatus;
   error: string | null;
 }
@@ -372,6 +375,7 @@ export const api = {
   sources: () => getJson<Source[]>('/api/sources'),
   addSource: (path: string) => request<unknown>('POST', '/api/sources', { path }),
   pickSource: () => request<{ added: boolean }>('POST', '/api/sources/pick', {}),
+  setAutoImport: (id: number, autoImport: boolean) => request<unknown>('PATCH', `/api/sources/${id}`, { autoImport }),
   removeSource: (id: number) => request<unknown>('DELETE', `/api/sources/${id}`),
   inbox: () => getJson<InboxEntry[]>('/api/inbox'),
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
