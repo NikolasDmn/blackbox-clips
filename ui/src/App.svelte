@@ -5,6 +5,7 @@
   import Organize from './views/Organize.svelte';
   import Player from './views/Player.svelte';
   import Settings from './views/Settings.svelte';
+  import Showcase from './views/Showcase.svelte';
   import SyncSpike from './spike/SyncSpike.svelte';
   import { store } from './lib/store.svelte';
   import ImportFiles from './lib/ImportFiles.svelte';
@@ -89,6 +90,8 @@
   <Inbox />
 {:else if current === 'organize'}
   <Organize />
+{:else if current === 'showcase'}
+  <Showcase />
 {:else if current === 'settings'}
   <Settings />
 {:else if clipId !== null}

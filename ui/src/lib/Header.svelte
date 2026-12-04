@@ -2,7 +2,7 @@
   import { store } from './store.svelte';
   import JobsPanel from './JobsPanel.svelte';
 
-  let { back = false }: { back?: boolean } = $props();
+  let { back = false, tab = 'library' }: { back?: boolean; tab?: 'library' | 'showcase' | null } = $props();
   let jobsOpen = $state(false);
 </script>
 
@@ -18,6 +18,14 @@
     </span>
     <span class="name">Blackbox Clips</span>
   </a>
+  {#if !back}
+    <nav class="tabs" aria-label="Views">
+      <a href="#/" class:on={tab === 'library'} aria-current={tab === 'library' ? 'page' : undefined}>Library</a>
+      <a href="#/showcase" class:on={tab === 'showcase'} aria-current={tab === 'showcase' ? 'page' : undefined}>
+        Showcase
+      </a>
+    </nav>
+  {/if}
   <div class="grow"></div>
   <div class="jobs">
     <button
@@ -77,6 +85,27 @@
   }
   .grow {
     flex: 1;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    margin-left: 12px;
+  }
+  .tabs a {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 14px;
+    padding: 5px 12px;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+  }
+  .tabs a:hover {
+    color: var(--text);
+  }
+  .tabs a.on {
+    color: var(--text);
+    border-color: var(--line-strong);
+    background: var(--raised);
   }
   .jobs {
     position: relative;
