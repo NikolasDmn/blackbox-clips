@@ -622,7 +622,11 @@ async fn import(
 
     let game_id = core.game_id(game).map_err(|e| e.to_string())?;
     let rel = core.library.relative(&copied.path).ok_or("library path")?;
-    let recorded = info.creation_time.clone().or_else(|| mtime_iso(src));
+    // A time in the file name is what the recorder meant; container and
+    // file times can be reset by remuxing or copying.
+    let recorded = crate::recorded::from_name(src)
+        .or_else(|| info.creation_time.clone())
+        .or_else(|| mtime_iso(src));
     let src_str = src.to_string_lossy().into_owned();
     let clip_id = core
         .db(|c| {
