@@ -107,6 +107,32 @@ pub fn scan_source(root: &Path) -> Vec<Found> {
     out
 }
 
+/// True while another program has the file open for writing, as a recorder
+/// does until the recording ends. Only Windows can tell; elsewhere the quiet
+/// period in `is_stable` is all there is.
+pub fn in_use(path: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Share reads only: this fails while someone else can write.
+        const FILE_SHARE_READ: u32 = 1;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(path)
+        {
+            Ok(_) => false,
+            Err(e) => e.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 fn is_stable(f: &Found, now_ms: i64) -> bool {
     now_ms - f.mtime_ms >= STABLE_AFTER.as_millis() as i64
 }
@@ -396,7 +422,7 @@ fn auto_import(core: &Core, sources: &[SourceRow], found: &[Found], now_ms: i64,
         if !auto.iter().any(|root| f.path.starts_with(root)) {
             continue;
         }
-        if known.status(f, now_ms).0 != Status::New {
+        if known.status(f, now_ms).0 != Status::New || in_use(&f.path) {
             continue;
         }
         let path = f.path.to_string_lossy().into_owned();

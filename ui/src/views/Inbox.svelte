@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { api, VIDEO_EXTS, type InboxEntry, type InboxStatus } from '../lib/api';
+  import { api, inboxUrl, VIDEO_EXTS, type InboxEntry, type InboxStatus } from '../lib/api';
+  import { escapeLayer } from '../lib/escape';
   import { bytes, date, duration, explainError } from '../lib/format';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
@@ -49,12 +50,39 @@
   const visibleSelectable = $derived(rows.filter(selectable));
   const allChecked = $derived(visibleSelectable.length > 0 && visibleSelectable.every((e) => selected.has(e.path)));
 
-  function toggle(path: string) {
+  // Shift-click picks the range from the last clicked row.
+  let anchor: string | null = null;
+  function toggle(path: string, e?: MouseEvent) {
     const next = new Set(selected);
+    if (e?.shiftKey && anchor !== null) {
+      const list = rows.filter(selectable).map((r) => r.path);
+      const [a, b] = [list.indexOf(anchor), list.indexOf(path)].sort((x, y) => x - y);
+      if (a >= 0 && b >= 0) {
+        const on = selected.has(anchor);
+        for (const p of list.slice(a, b + 1)) {
+          if (on) next.add(p);
+          else next.delete(p);
+        }
+        selected = next;
+        anchor = path;
+        return;
+      }
+    }
     if (next.has(path)) next.delete(path);
     else next.add(path);
     selected = next;
+    anchor = path;
   }
+
+  // A game chip that is gone (all its files imported or ignored) stops filtering.
+  $effect(() => {
+    if (game !== null && !games.some(([name]) => name === game)) game = null;
+  });
+
+  // Preview: plays the file where it is, before importing it.
+  let previewing = $state<InboxEntry | null>(null);
+  let previewError = $state(false);
+  $effect(() => (previewing ? escapeLayer(() => (previewing = null)) : undefined));
 
   function toggleAll() {
     const next = new Set(selected);
@@ -240,18 +268,35 @@
           </thead>
           <tbody>
             {#each rows as e (e.path)}
-              <tr class:dim={!selectable(e)} onclick={() => selectable(e) && toggle(e.path)}>
+              <tr class:dim={!selectable(e)} onclick={(ev) => selectable(e) && toggle(e.path, ev)}>
                 <td class="tick">
                   <input
                     type="checkbox"
                     checked={selected.has(e.path)}
                     disabled={!selectable(e)}
-                    onclick={(ev) => ev.stopPropagation()}
-                    onchange={() => toggle(e.path)}
+                    onclick={(ev) => {
+                      ev.stopPropagation();
+                      ev.preventDefault();
+                      toggle(e.path, ev);
+                    }}
                     aria-label="Select {e.name}"
                   />
                 </td>
-                <td class="file" title={e.path}>{e.name}</td>
+                <td class="file" title={e.path}>
+                  <button
+                    class="small peek"
+                    title="Preview"
+                    aria-label="Preview {e.name}"
+                    onclick={(ev) => {
+                      ev.stopPropagation();
+                      previewError = false;
+                      previewing = e;
+                    }}
+                  >
+                    ▶
+                  </button>
+                  {e.name}
+                </td>
                 <td>{e.game}</td>
                 <td class="mono small">{date(e.mtimeMs)}</td>
                 <td class="mono small num">{e.durationMs ? duration(e.durationMs) : '–'}</td>
@@ -319,6 +364,26 @@
   </div>
 </div>
 
+{#if previewing}
+  {@const pv = previewing}
+  <div class="backdrop" role="presentation" onclick={(ev) => ev.target === ev.currentTarget && (previewing = null)}>
+    <div class="panel preview" role="dialog" aria-label="Preview">
+      <span class="title">Preview</span>
+      <!-- svelte-ignore a11y_media_has_caption -->
+      <video src={inboxUrl(pv.path)} controls autoplay onerror={() => (previewError = true)}></video>
+      {#if previewError}
+        <p class="muted small">This file can't be previewed here. It can still be imported.</p>
+      {/if}
+      <div class="row">
+        <span class="mono small name" title={pv.path}>{pv.name}</span>
+        <span class="muted small">Plays the first audio track only.</span>
+        <div class="grow"></div>
+        <button onclick={() => (previewing = null)}>Close</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if confirming}
   <Confirm
     title="Delete originals"
@@ -339,6 +404,46 @@
 {/if}
 
 <style>
+  .peek {
+    font-size: 10px;
+    padding: 0 5px;
+    margin-right: 6px;
+    vertical-align: 1px;
+  }
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 55;
+    background: rgba(8, 9, 10, 0.72);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }
+  .preview {
+    width: min(900px, 100%);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 20px 16px 14px;
+  }
+  .preview video {
+    width: 100%;
+    max-height: calc(var(--vh, 1vh) * 65);
+    background: #000;
+    border-radius: var(--radius);
+  }
+  .preview .row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .preview .name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .delete {
     display: flex;
     align-items: center;

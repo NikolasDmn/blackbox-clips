@@ -119,6 +119,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/inbox/rescan", post(rescan))
         .route("/api/inbox/ignore", post(ignore_files))
         .route("/api/import", post(import))
+        .route("/api/import/local", post(import_local))
+        .route("/media/inbox", get(inbox_media))
         .route(
             "/api/import/file",
             post(import_file).layer(axum::extract::DefaultBodyLimit::disable()),
@@ -1162,6 +1164,44 @@ async fn import(
     }
     core.emit(Event::Inbox);
     Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+#[derive(Deserialize)]
+struct LocalImport {
+    paths: Vec<String>,
+    game: String,
+}
+
+/// Files dropped on the desktop app, imported by path. Only the desktop
+/// shell offers this; a browser can't name files on the server's disk.
+async fn import_local(
+    State(core): State<AppState>,
+    Json(req): Json<LocalImport>,
+) -> ApiResult<serde_json::Value> {
+    desktop(&core)?;
+    let queued = crate::upload::queue_local(&core, &req.paths, &req.game).map_err(bad)?;
+    Ok(Json(serde_json::json!({ "queued": queued })))
+}
+
+#[derive(Deserialize)]
+struct PathQuery {
+    path: String,
+}
+
+/// Play an inbox file for a preview. Only files the inbox lists are served.
+async fn inbox_media(
+    State(core): State<AppState>,
+    Query(q): Query<PathQuery>,
+    req: Request,
+) -> Response {
+    let listed = core.inbox.read().unwrap().iter().any(|e| e.path == q.path);
+    if !listed {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    match tower::ServiceExt::oneshot(ServeFile::new(&q.path), req).await {
+        Ok(r) => r.into_response(),
+        Err(e) => match e {},
+    }
 }
 
 async fn get_settings(State(core): State<AppState>) -> Json<settings::AppSettings> {
