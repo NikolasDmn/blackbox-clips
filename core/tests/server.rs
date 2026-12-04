@@ -958,7 +958,7 @@ async fn exports_separate_and_joined_files() {
             &s,
             post(
                 "/api/clips/1/export",
-                serde_json::json!({ "output": "joined", "mode": "accurate", "mixdown": true, "sizeLimitMb": 1.0, "audioKbps": 64 }),
+                serde_json::json!({ "output": "joined", "mode": "accurate", "mixdown": true, "sizeLimitMb": 1.0, "audioKbps": 64, "name": "for discord" }),
             ),
         )
         .await,
@@ -978,7 +978,10 @@ async fn exports_separate_and_joined_files() {
             exports.iter().all(|j| j["state"] != "failed"),
             "{exports:?}"
         );
-        exports.len() == 3 && exports.iter().all(|j| j["state"] == "done")
+        exports.len() == 3
+            && exports
+                .iter()
+                .all(|j| j["state"] == "done" && j["exportId"].is_i64())
     })
     .await;
 
@@ -993,7 +996,7 @@ async fn exports_separate_and_joined_files() {
         [
             "Big _clutch_ (1).mp4",
             "Big _clutch_ (2).mp4",
-            "Big _clutch_.mp4"
+            "for discord.mp4"
         ],
         "no partial files left"
     );
@@ -1010,14 +1013,14 @@ async fn exports_separate_and_joined_files() {
         .collect();
     assert_eq!(titles, ["Game", "Discord"]);
 
-    let joined = probe(&dir.join("Big _clutch_.mp4"));
+    let joined = probe(&dir.join("for discord.mp4"));
     assert_eq!(
         (streams(&joined, "video"), streams(&joined, "audio")),
         (1, 1)
     );
     assert!((seconds(&joined) - 1.6).abs() < 0.1, "{}", seconds(&joined));
     assert!(
-        std::fs::metadata(dir.join("Big _clutch_.mp4"))
+        std::fs::metadata(dir.join("for discord.mp4"))
             .unwrap()
             .len()
             < 1_000_000
