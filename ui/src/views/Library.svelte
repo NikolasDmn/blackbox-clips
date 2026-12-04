@@ -1,6 +1,7 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
   import { bytes, channels, codec, date, duration, explainError } from '../lib/format';
+  import BulkBar from '../lib/BulkBar.svelte';
   import ClipEditor from '../lib/ClipEditor.svelte';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
@@ -75,6 +76,37 @@
       },
       () => (detail = null),
     );
+  });
+
+  // Several clips can be picked with Ctrl or Shift for bulk actions. A plain
+  // click picks one and shows it in Details.
+  let picked = $state(new Set<number>());
+  let anchor: number | null = null;
+  function pick(e: MouseEvent, id: number) {
+    if (e.shiftKey && anchor !== null) {
+      const ids = store.clips.map((c) => c.id);
+      const [a, b] = [ids.indexOf(anchor), ids.indexOf(id)].sort((x, y) => x - y);
+      if (a >= 0) {
+        picked = new Set([...picked, ...ids.slice(a, b + 1)]);
+        store.selected = id;
+        return;
+      }
+    }
+    if (e.ctrlKey || e.metaKey) {
+      const next = new Set(picked.size ? picked : store.selected !== null ? [store.selected] : []);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      picked = next;
+    } else {
+      picked = new Set([id]);
+    }
+    anchor = id;
+    store.selected = id;
+  }
+  // Drop picks that left the list, such as removed clips.
+  $effect(() => {
+    const live = new Set(store.clips.map((c) => c.id));
+    if ([...picked].some((id) => !live.has(id))) picked = new Set([...picked].filter((id) => live.has(id)));
   });
 
   // Thumbnails appear after import; bust the browser cache when they do.
@@ -204,6 +236,10 @@
         </div>
       {/if}
 
+      {#if picked.size > 1}
+        <BulkBar ids={[...picked]} onclear={() => (picked = new Set())} />
+      {/if}
+
       {#if store.error}
         <div class="error mono">{store.error}</div>
       {/if}
@@ -224,10 +260,11 @@
           {#each store.clips as c (c.id)}
             <button
               class="card"
-              class:selected={store.selected === c.id}
-              onclick={() => (store.selected = c.id)}
+              class:selected={store.selected === c.id || picked.has(c.id)}
+              onclick={(e) => pick(e, c.id)}
               ondblclick={() => store.openClip(c.id)}
-              aria-pressed={store.selected === c.id}
+              onkeydown={(e) => e.key === 'Enter' && store.openClip(c.id)}
+              aria-pressed={store.selected === c.id || picked.has(c.id)}
             >
               <div class="poster">
                 <img src={thumb(c.id, c.cacheReady)} alt="" loading="lazy" onload={show} onerror={hide} />

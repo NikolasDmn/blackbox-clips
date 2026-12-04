@@ -80,6 +80,8 @@ pub fn router(core: Arc<Core>, config: Config) -> Router {
         .route("/api/clips/{id}/bake/preview", post(bake_preview))
         .route("/api/clips/{id}/bake", post(start_bake))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/clips/bulk", post(bulk_update))
+        .route("/api/clips/bulk/remove", post(bulk_remove))
         .route("/api/clips/{id}/people", put(set_clip_people))
         .route("/api/clips/{id}/tags", put(set_clip_tags))
         .route("/api/clips/{id}/segments", put(set_segments))
@@ -540,6 +542,54 @@ async fn update_clip(
 #[derive(Deserialize)]
 struct Names {
     names: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct BulkBody {
+    ids: Vec<i64>,
+    #[serde(flatten)]
+    change: organize::Bulk,
+}
+
+async fn bulk_update(
+    State(core): State<AppState>,
+    Json(b): Json<BulkBody>,
+) -> ApiResult<serde_json::Value> {
+    change(&core, |c| organize::bulk_update(c, &b.ids, &b.change))?;
+    // Files follow a new game.
+    let mut kept = 0;
+    if b.change.game.is_some() {
+        for &id in &b.ids {
+            if let crate::files::Synced::Kept(_) = crate::files::sync_file_name(&core, id)? {
+                kept += 1;
+            }
+        }
+    }
+    Ok(Json(serde_json::json!({ "ok": true, "filesKept": kept })))
+}
+
+#[derive(Deserialize)]
+struct Ids {
+    ids: Vec<i64>,
+}
+
+/// Remove several clips. Each one is handled like a single remove; clips
+/// with running jobs stay and are reported.
+async fn bulk_remove(
+    State(core): State<AppState>,
+    Json(b): Json<Ids>,
+) -> ApiResult<serde_json::Value> {
+    let mut removed = 0;
+    let mut kept = Vec::new();
+    for id in b.ids {
+        match bake::delete_clip(&core, id) {
+            Ok(_) => removed += 1,
+            Err(e) => kept.push(serde_json::json!({ "id": id, "error": e })),
+        }
+    }
+    Ok(Json(
+        serde_json::json!({ "removed": removed, "kept": kept }),
+    ))
 }
 
 async fn set_clip_people(

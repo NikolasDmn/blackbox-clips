@@ -372,6 +372,12 @@ export const api = {
   bakePreview: (id: number, mode: 'fast' | 'accurate') =>
     request<BakePreview>('POST', `/api/clips/${id}/bake/preview`, { mode }),
   bake: (id: number, mode: 'fast' | 'accurate') => request<unknown>('POST', `/api/clips/${id}/bake`, { mode }),
+  bulkUpdate: (
+    ids: number[],
+    change: { addTags?: string[]; addPeople?: string[]; favourite?: boolean; game?: string },
+  ) => request<{ ok: true; filesKept: number }>('POST', '/api/clips/bulk', { ids, ...change }),
+  bulkRemove: (ids: number[]) =>
+    request<{ removed: number; kept: { id: number; error: string }[] }>('POST', '/api/clips/bulk/remove', { ids }),
   deleteClip: (id: number) => request<{ movedTo: string | null }>('DELETE', `/api/clips/${id}`),
   jobs: () => getJson<Job[]>('/api/jobs'),
   cancelJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/cancel`, {}),
