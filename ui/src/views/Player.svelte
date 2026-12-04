@@ -24,6 +24,8 @@
   let video = $state<HTMLVideoElement>();
   let player: MultiTrackPlayer | null = null;
   let ready = $state(false);
+  /** The clip opened before its playback files were ready. */
+  let waitingForCache = $state(false);
   let playing = $state(false);
   let nowMs = $state(0);
   let durationMs = $state(0);
@@ -115,6 +117,11 @@
   const openedAt = store.openRequestedAt ?? performance.now();
   let reportedPlay = false;
 
+  const prepJob = $derived(
+    store.jobs.find(
+      (j) => j.kind === 'build_cache' && j.clipId === id && (j.state === 'running' || j.state === 'queued'),
+    ),
+  );
   const anySolo = $derived(solo.some(Boolean));
   const mixDirty = $derived(
     clip !== null && clip.tracks.some((t, i) => Math.abs(t.gain - (gains[i] ?? 1)) > 0.001 || t.muted !== muted[i]),
@@ -134,7 +141,8 @@
       solo = detail.tracks.map(() => false);
       levels = detail.tracks.map(() => 0);
       if (!detail.cacheReady) {
-        error = 'This clip is still being prepared. It opens once its playback files are ready.';
+        // The details effect below loads the media once the cache is ready.
+        waitingForCache = true;
         return;
       }
       await loadMedia(detail);
@@ -164,11 +172,12 @@
     p.play().catch(() => {});
   }
 
+  // Waveforms are built after the clip can play. They are fetched again on
+  // each library change until they exist.
   async function loadWaves() {
-    for (let i = 0; i < 20 && !waves; i++) {
-      waves = await api.waveforms(id).catch(() => null);
-      if (!waves) await new Promise((r) => setTimeout(r, 1500));
-    }
+    if (waves) return;
+    const w = await api.waveforms(id).catch(() => null);
+    waves ??= w;
   }
 
   // Keep the details pane current after edits, without touching live state.
@@ -180,6 +189,12 @@
       (d) => {
         // Tracks only change here, and a slow reply could undo a saved mix.
         if (clip) clip = { ...d, tracks: clip.tracks };
+        if (waitingForCache && d.cacheReady) {
+          waitingForCache = false;
+          void loadMedia(d).then(loadWaves);
+        } else if (ready) {
+          void loadWaves();
+        }
       },
       () => {},
     );
@@ -429,6 +444,11 @@
         ></video>
         {#if error}
           <div class="overlay muted">{error}</div>
+        {:else if waitingForCache}
+          <div class="overlay muted">
+            Preparing this clip for playback{prepJob ? ` · ${Math.round(prepJob.progress * 100)}%` : ''}. It starts as
+            soon as it is ready.
+          </div>
         {:else if !ready}
           <div class="overlay muted mono">loading…</div>
         {/if}

@@ -237,6 +237,7 @@ export interface Job {
   id: number;
   kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'bake' | 'move_library' | 'unknown';
   label: string;
+  clipId: number | null;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
   error: string | null;

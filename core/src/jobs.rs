@@ -73,6 +73,8 @@ pub struct JobView {
     pub id: i64,
     pub kind: String,
     pub label: String,
+    /// The clip a job works on, if any.
+    pub clip_id: Option<i64>,
     pub state: String,
     pub progress: f64,
     pub error: Option<String>,
@@ -127,7 +129,17 @@ pub fn list(core: &Core) -> Vec<JobView> {
         )?
         .query_map([], |r| {
             let payload: String = r.get(1)?;
-            let (kind, label) = match serde_json::from_str::<JobKind>(&payload) {
+            let parsed = serde_json::from_str::<JobKind>(&payload);
+            let clip_id = match &parsed {
+                Ok(
+                    JobKind::BuildCache { clip_id }
+                    | JobKind::Waveforms { clip_id }
+                    | JobKind::Export { clip_id, .. }
+                    | JobKind::Bake { clip_id, .. },
+                ) => Some(*clip_id),
+                _ => None,
+            };
+            let (kind, label) = match parsed {
                 Ok(JobKind::Import { path, .. }) => (
                     "import".to_string(),
                     Path::new(&path)
@@ -161,6 +173,7 @@ pub fn list(core: &Core) -> Vec<JobView> {
                 id: r.get(0)?,
                 kind,
                 label,
+                clip_id,
                 state: r.get(2)?,
                 progress: r.get(3)?,
                 error: r.get(4)?,
