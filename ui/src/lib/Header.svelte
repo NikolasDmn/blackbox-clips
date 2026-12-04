@@ -1,6 +1,17 @@
 <script lang="ts">
+  import { api } from './api';
   import { store } from './store.svelte';
   import JobsPanel from './JobsPanel.svelte';
+
+  let toastError = $state('');
+  async function exportAction(f: () => Promise<unknown>) {
+    try {
+      await f();
+      toastError = '';
+    } catch (e) {
+      toastError = e instanceof Error ? e.message : String(e);
+    }
+  }
 
   let { back = false, tab = 'library' }: { back?: boolean; tab?: 'library' | 'showcase' | null } = $props();
   let jobsOpen = $state(false);
@@ -59,6 +70,26 @@
     <a class="button primary" href="#/inbox">Inbox · {store.newCount}</a>
   {/if}
 </header>
+{#if store.exportReady}
+  {@const x = store.exportReady}
+  <div class="toast" role="status">
+    <span>Export ready: <span class="mono">{x.label}</span></span>
+    {#if x.exportId !== null && store.library?.canReveal}
+      <button class="small" onclick={() => exportAction(() => api.reveal({ target: 'export', id: x.exportId! }))}>
+        Show in folder
+      </button>
+      <button
+        class="small"
+        title="Copy the file, then paste it into a chat or a folder"
+        onclick={() => exportAction(() => api.copyFile({ target: 'export', id: x.exportId! }))}
+      >
+        Copy
+      </button>
+    {/if}
+    {#if toastError}<span class="bad small">{toastError}</span>{/if}
+    <button class="small" aria-label="Dismiss" onclick={() => ((toastError = ''), store.dismissExport())}>×</button>
+  </div>
+{/if}
 {#if store.error}
   <div class="lost" role="alert">
     <span>Lost connection to the Blackbox core. Changes may not show until it is back.</span>
@@ -68,6 +99,30 @@
 {/if}
 
 <style>
+  .toast {
+    position: fixed;
+    right: 16px;
+    bottom: 40px;
+    z-index: 60;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    max-width: min(560px, calc(100vw - 32px));
+    padding: 8px 12px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--panel);
+    font-size: 13px;
+  }
+  .toast > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .bad {
+    color: var(--bad);
+  }
   .lost {
     display: flex;
     align-items: center;

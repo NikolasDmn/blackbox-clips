@@ -1,9 +1,12 @@
 <script lang="ts">
   import { api } from './api';
+  import { escapeLayer } from './escape';
   import { explainError } from './format';
   import { store } from './store.svelte';
 
   let { onclose }: { onclose: () => void } = $props();
+
+  $effect(() => escapeLayer(() => onclose()));
 
   const kindLabel = {
     import: 'Importing',
@@ -15,8 +18,6 @@
     unknown: 'Job',
   } as const;
 </script>
-
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
 
 <div class="panel jobs">
   <span class="title">Jobs</span>
@@ -33,6 +34,16 @@
             <button class="small" onclick={() => api.cancelJob(job.id)}>Cancel</button>
           {:else if job.state === 'failed' || job.state === 'cancelled'}
             <button class="small" onclick={() => api.retryJob(job.id)}>Try again</button>
+          {:else if job.exportId !== null && store.library?.canReveal}
+            {@const target = { target: 'export' as const, id: job.exportId }}
+            <button class="small" onclick={() => api.reveal(target).catch(() => {})}>Show</button>
+            <button
+              class="small"
+              title="Copy the file to paste it elsewhere"
+              onclick={() => api.copyFile(target).catch(() => {})}
+            >
+              Copy
+            </button>
           {/if}
         </div>
         {#if job.state === 'running'}

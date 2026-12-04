@@ -90,6 +90,20 @@ class Store {
     this.seenFailed = Math.max(this.seenFailed, ...this.jobs.filter((j) => j.state === 'failed').map((j) => j.id));
   }
 
+  /** Highest finished export job the user has been told about. */
+  private seenExport = $state(Number.MAX_SAFE_INTEGER);
+  /** The newest export that finished since the last one shown. */
+  readonly exportReady = $derived(
+    this.jobs.find((j) => j.kind === 'export' && j.state === 'done' && j.id > this.seenExport) ?? null,
+  );
+
+  dismissExport(): void {
+    this.seenExport = Math.max(
+      0,
+      ...this.jobs.filter((j) => j.kind === 'export' && j.state === 'done').map((j) => j.id),
+    );
+  }
+
   readonly activeJobs = $derived(this.jobs.filter((j) => j.state === 'queued' || j.state === 'running').length);
 
   private stop: (() => void) | null = null;
@@ -181,8 +195,11 @@ class Store {
     return this.guard(async () => {
       const first = this.jobs.length === 0;
       this.jobs = await api.jobs();
-      // Failures from before this launch are not news.
-      if (first) this.seeFailures();
+      // Failures and exports from before this launch are not news.
+      if (first) {
+        this.seeFailures();
+        this.dismissExport();
+      }
     });
   }
 
