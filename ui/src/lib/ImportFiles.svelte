@@ -4,6 +4,7 @@
   // library like an inbox file.
 
   import { importFile, isVideoFile } from './api';
+  import { escapeLayer } from './escape';
   import { bytes } from './format';
   import { store } from './store.svelte';
 
@@ -28,6 +29,8 @@
   let errors = $state<(string | null)[]>([]);
   let busy = $state(false);
   let done = $state(false);
+
+  $effect(() => escapeLayer(close));
 
   function close() {
     if (busy) return;
@@ -58,8 +61,6 @@
     if (errors.every((e) => e === null)) store.dropped = [];
   }
 </script>
-
-<svelte:window onkeydown={(e) => e.key === 'Escape' && close()} />
 
 <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && close()}>
   <div class="panel dialog" role="dialog" aria-label="Import files">

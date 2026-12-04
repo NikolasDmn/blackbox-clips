@@ -11,12 +11,14 @@ export interface Prefs {
   playerDetails: boolean | null;
   /** Interface size in percent. */
   scale: number;
+  /** Listening volume in the players, 0 to 1. Not part of any clip's mix. */
+  volume: number;
 }
 
 export const SCALES = [80, 90, 100, 110, 125, 150] as const;
 
 function load(): Prefs {
-  const base: Prefs = { sidebar: null, details: null, playerDetails: null, scale: 100 };
+  const base: Prefs = { sidebar: null, details: null, playerDetails: null, scale: 100, volume: 1 };
   try {
     const raw = localStorage.getItem(KEY);
     if (!raw) return base;
@@ -25,6 +27,7 @@ function load(): Prefs {
       ...base,
       ...p,
       scale: SCALES.includes(p.scale as (typeof SCALES)[number]) ? (p.scale as number) : 100,
+      volume: typeof p.volume === 'number' && p.volume >= 0 && p.volume <= 1 ? p.volume : 1,
     };
   } catch {
     return base;

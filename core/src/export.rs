@@ -60,6 +60,9 @@ pub struct Settings {
     /// instead of the saved mix. Tracks not listed keep their saved values.
     #[serde(default)]
     pub mix: Option<Vec<crate::edit::TrackMix>>,
+    /// File name for the export, without extension. Empty uses the clip name.
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 impl Default for Settings {
@@ -75,6 +78,7 @@ impl Default for Settings {
             video_kbps: None,
             audio_kbps: default_audio_kbps(),
             mix: None,
+            name: None,
         }
     }
 }

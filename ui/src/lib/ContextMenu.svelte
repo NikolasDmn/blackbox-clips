@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { escapeLayer } from './escape';
+
   // A small right-click menu. Every item here is also reachable by a button
   // somewhere else; the menu is a shortcut.
 
@@ -12,6 +14,7 @@
   let { x, y, items, onclose }: { x: number; y: number; items: MenuItem[]; onclose: () => void } = $props();
 
   let menu = $state<HTMLDivElement>();
+  $effect(() => escapeLayer(() => onclose()));
   // Keep the menu on screen near the right and bottom edges.
   let left = $state(0);
   let top = $state(0);
@@ -33,12 +36,7 @@
   }
 </script>
 
-<svelte:window
-  onkeydown={(e) => e.key === 'Escape' && onclose()}
-  onblur={onclose}
-  onresize={onclose}
-  onwheel={onclose}
-/>
+<svelte:window onblur={onclose} onresize={onclose} onwheel={onclose} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="catcher" onclick={onclose} oncontextmenu={(e) => (e.preventDefault(), onclose())}></div>

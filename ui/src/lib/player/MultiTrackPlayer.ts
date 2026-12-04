@@ -101,6 +101,7 @@ export class MultiTrackPlayer {
   readonly checkIntervalMs: number;
   readonly settleMs: number;
   avOffsetMs: number;
+  private volume = 1;
   private readonly now: () => number;
   private readonly every: (fn: () => void, ms: number) => () => void;
 
@@ -191,6 +192,12 @@ export class MultiTrackPlayer {
     this.applyGains();
   }
 
+  /** Listening volume over the whole mix, 0 to 1. Never part of the saved mix. */
+  setVolume(volume: number): void {
+    this.volume = Math.min(1, Math.max(0, volume));
+    this.applyGains();
+  }
+
   levels(): number[] {
     return this.handles.map((h) => h.level());
   }
@@ -264,7 +271,7 @@ export class MultiTrackPlayer {
 
   private applyGains(): void {
     const anySolo = this.tracks.some((t) => t.solo);
-    this.tracks.forEach((t, i) => this.handles[i]?.setGain(effectiveGain(t, anySolo)));
+    this.tracks.forEach((t, i) => this.handles[i]?.setGain(effectiveGain(t, anySolo) * this.volume));
   }
 
   /** Measure each track against the video and restart any that drifted. */

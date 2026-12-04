@@ -189,6 +189,8 @@ export interface ExportSettings {
   audioKbps: number;
   /** The player's current mix, used instead of the saved one. */
   mix?: TrackMix[];
+  /** File name without extension; empty uses the clip name. */
+  name?: string;
 }
 
 export interface QualityWarning {
@@ -259,6 +261,8 @@ export interface Job {
   progress: number;
   error: string | null;
   updatedAt: string;
+  /** The file a finished export made. */
+  exportId: number | null;
 }
 
 export type ClipSort = 'added' | 'recorded' | 'name';

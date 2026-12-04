@@ -4,6 +4,7 @@
 
   import { onMount } from 'svelte';
   import { api, type TrackMix, type ClipDetail, type ExportEstimate, type ExportSettings, type Preset } from './api';
+  import { escapeLayer } from './escape';
   import { bytes } from './format';
   import { store } from './store.svelte';
   import { timecode } from './segments';
@@ -37,8 +38,19 @@
     audioKbps: 160,
   });
   let estimate = $state<ExportEstimate | null>(null);
+  /** Empty uses the clip name. */
+  let fileName = $state('');
+  const sep = $derived(store.library?.root.includes('\\') ? '\\' : '/');
+  const destination = $derived(
+    store.library ? [store.library.root, 'exports', clip.game].join(sep) : `exports${sep}${clip.game}`,
+  );
+  const shownName = $derived(
+    `${fileName.trim() || clip.name}${settings.output === 'separate' && segmentCount > 1 ? ' (1), (2)…' : ''}.mp4`,
+  );
   let error = $state('');
   let busy = $state(false);
+
+  $effect(() => escapeLayer(() => onclose()));
 
   const PRESET_KEY = 'blackbox.exportPreset';
 
@@ -102,7 +114,11 @@
   async function run() {
     busy = true;
     try {
-      const { queued } = await api.startExport(clip.id, { ...$state.snapshot(settings), mix: $state.snapshot(mix) });
+      const { queued } = await api.startExport(clip.id, {
+        ...$state.snapshot(settings),
+        mix: $state.snapshot(mix),
+        name: fileName.trim() || undefined,
+      });
       try {
         if (presetId !== null) localStorage.setItem(`${PRESET_KEY}.${clip.gameId}`, String(presetId));
       } catch {
@@ -121,13 +137,15 @@
   const mb = (n: number) => `${n.toFixed(1)} MB`;
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
-
 <div class="backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && onclose()}>
   <div class="panel dialog" role="dialog" aria-label="Export">
     <span class="title">Export</span>
     <div class="cols">
       <div class="form">
+        <label class="fname">
+          <span>File name</span>
+          <input type="text" bind:value={fileName} placeholder={clip.name} maxlength="120" aria-label="File name" />
+        </label>
         {#if segmentCount > 1}
           <fieldset>
             <legend>Segments</legend>
@@ -308,6 +326,9 @@
         {/if}
         {#if error}<div class="error mono">{error}</div>{/if}
         <div class="grow"></div>
+        <p class="muted small dest" title={destination}>
+          Saves as <span class="mono">{shownName}</span> in <span class="mono">{destination}</span>
+        </p>
         <div class="actions">
           <button onclick={onclose}>Cancel</button>
           <button class="primary" onclick={run} disabled={busy || !estimate}>
@@ -320,6 +341,17 @@
 </div>
 
 <style>
+  .fname {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .dest {
+    margin: 0 0 10px;
+    overflow-wrap: anywhere;
+  }
   .backdrop {
     position: fixed;
     inset: 0;

@@ -79,6 +79,8 @@ pub struct JobView {
     pub progress: f64,
     pub error: Option<String>,
     pub updated_at: String,
+    /// The file a finished export made, so the jobs list can show it.
+    pub export_id: Option<i64>,
 }
 
 pub fn enqueue(core: &Core, job: &JobKind) -> rusqlite::Result<i64> {
@@ -158,19 +160,43 @@ pub fn list(core: &Core) -> Vec<JobView> {
                     })
                     .unwrap_or_else(|_| format!("clip {clip_id}")),
                 ),
-                Ok(JobKind::Export { clip_id, part, .. }) => {
-                    let name: String = c
-                        .query_row("select name from clip where id = ?1", [clip_id], |r| {
-                            r.get(0)
-                        })
-                        .unwrap_or_else(|_| format!("clip {clip_id}"));
+                Ok(JobKind::Export {
+                    clip_id,
+                    part,
+                    settings,
+                    ..
+                }) => {
+                    let chosen = settings
+                        .name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|n| !n.is_empty())
+                        .map(str::to_owned);
+                    let name: String = match chosen {
+                        Some(n) => n,
+                        None => c
+                            .query_row("select name from clip where id = ?1", [clip_id], |r| {
+                                r.get(0)
+                            })
+                            .unwrap_or_else(|_| format!("clip {clip_id}")),
+                    };
                     ("export".to_string(), export::output_stem(&name, part))
                 }
                 Ok(JobKind::MoveLibrary { to }) => ("move_library".to_string(), to),
                 Err(_) => ("unknown".to_string(), String::new()),
             };
+            let id: i64 = r.get(0)?;
+            let export_id = if kind == "export" {
+                c.query_row("select id from export where job_id = ?1", [id], |r| {
+                    r.get(0)
+                })
+                .optional()?
+            } else {
+                None
+            };
             Ok(JobView {
-                id: r.get(0)?,
+                id,
+                export_id,
                 kind,
                 label,
                 clip_id,
@@ -1044,8 +1070,14 @@ async fn run_export(
             return Err(e);
         }
     };
-    let out = reserve(&dir, &safe_name(&export::output_stem(&info.name, part)))
-        .map_err(|e| e.to_string())?;
+    let base = settings
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+        .unwrap_or(&info.name);
+    let out =
+        reserve(&dir, &safe_name(&export::output_stem(base, part))).map_err(|e| e.to_string())?;
     if let Err(e) = std::fs::rename(&partial, &out) {
         let _ = std::fs::remove_file(&partial);
         let _ = std::fs::remove_file(&out);
@@ -1058,9 +1090,16 @@ async fn run_export(
     };
     core.db(|c| {
         c.execute(
-            "insert into export (clip_id, file_path, created_at, mode, settings_json)
-             values (?1, ?2, ?3, ?4, ?5)",
-            params![clip_id, out.to_string_lossy(), now(), mode, settings_json],
+            "insert into export (clip_id, file_path, created_at, mode, settings_json, job_id)
+             values (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                clip_id,
+                out.to_string_lossy(),
+                now(),
+                mode,
+                settings_json,
+                ctx.id
+            ],
         )
     })
     .map_err(|e| e.to_string())?;
