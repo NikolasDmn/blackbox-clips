@@ -40,7 +40,7 @@ pub enum Status {
     Error,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct InboxEntry {
     pub path: String,
@@ -466,8 +466,15 @@ fn publish(core: &Core, found: &[Found], now_ms: i64, known: &Known) {
                 error,
             }
         })
-        .collect();
-    *core.inbox.write().unwrap() = entries;
+        .collect::<Vec<_>>();
+    // A rescan that finds nothing new must stay quiet, or every open view
+    // refetches the inbox for nothing.
+    let mut inbox = core.inbox.write().unwrap();
+    if *inbox == entries {
+        return;
+    }
+    *inbox = entries;
+    drop(inbox);
     core.emit(Event::Inbox);
 }
 
@@ -522,7 +529,9 @@ pub async fn watch(core: Arc<Core>) {
     // drive that is not plugged in, is tried again on every pass.
     let mut watched: HashSet<PathBuf> = HashSet::new();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if res.is_ok() {
+        // Reads are not changes. On Linux the scan itself opens every folder,
+        // and waking on that would rescan forever.
+        if res.is_ok_and(|e| !matches!(e.kind, notify::EventKind::Access(_))) {
             let _ = tx.send(());
         }
     })
