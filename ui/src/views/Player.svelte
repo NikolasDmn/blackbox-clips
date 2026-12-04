@@ -4,7 +4,7 @@
   // Cuts and the mix save as soon as they change; Undo steps back through
   // both. Solo is for listening only and is never saved.
 
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import { api, cacheUrl, type BakePreview, type ClipDetail, type ExportRow, type Waveforms } from '../lib/api';
   import Confirm from '../lib/Confirm.svelte';
   import { bytes, explainError } from '../lib/format';
@@ -209,8 +209,14 @@
   }
 
   // Keep the details pane current after edits, without touching live state.
+  // Only a library change triggers this. The reply sets `clip`, so reading
+  // it must not count as a dependency or every reply asks again.
   $effect(() => {
     void store.clips;
+    untrack(refreshDetails);
+  });
+
+  function refreshDetails() {
     void loadExports();
     if (!clip) return;
     api.clip(id).then(
@@ -226,7 +232,7 @@
       },
       () => {},
     );
-  });
+  }
 
   let raf = 0;
   function tick() {
@@ -730,7 +736,11 @@
             <span class="tick mono" style:left="{pct(t.ms)}%">{tl.label(t.ms, tickStep)}</span>
           {/each}
         </div>
-        <div class="grid" style:grid-template-rows="repeat({gains.length}, 56px) 34px" onwheel={wheel}>
+        <div
+          class="grid"
+          style:grid-template-rows="repeat({gains.length}, {gains.length > 3 ? 40 : 56}px) 34px"
+          onwheel={wheel}
+        >
           {#each clip?.tracks ?? [] as t, i (t.idx)}
             {@const gone = muted[i] || (anySolo && !solo[i])}
             <div class="controls" style:grid-row={i + 1}>
@@ -1014,7 +1024,7 @@
   .stage {
     position: relative;
     flex: 1;
-    min-height: 160px;
+    min-height: 120px;
     background: #000;
     border: 1px solid var(--line);
     border-radius: var(--radius);
@@ -1140,10 +1150,16 @@
     gap: 6px;
   }
   .tracks {
-    flex: none;
+    flex: 0 1 auto;
+    min-height: 150px;
+    display: flex;
+    flex-direction: column;
   }
   .grid {
     position: relative;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
     display: grid;
     grid-template-columns: 300px 1fr;
     column-gap: 12px;
@@ -1258,6 +1274,9 @@
   .seglabel {
     justify-content: space-between;
     padding-left: 10px;
+    position: sticky;
+    bottom: 0;
+    background: var(--panel);
   }
   .ruler {
     position: relative;
@@ -1278,7 +1297,9 @@
   }
   .segbar {
     grid-column: 2;
-    position: relative;
+    /* Stays in view when many tracks scroll. */
+    position: sticky;
+    bottom: 0;
     overflow: hidden;
     background: #17181a;
     border-radius: var(--radius);

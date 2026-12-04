@@ -185,6 +185,19 @@ pub fn list(core: &Core) -> Vec<JobView> {
     .unwrap_or_default()
 }
 
+/// How many jobs are queued or running, for a warning before the app quits.
+pub fn active_count(core: &Core) -> usize {
+    core.db(|c| {
+        c.query_row(
+            "select count(*) from job where state in ('queued', 'running')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+    })
+    .map(|n| n as usize)
+    .unwrap_or(0)
+}
+
 /// Cancel a queued job, or ask a running one to stop.
 pub fn cancel(core: &Core, id: i64) -> bool {
     let state: Option<String> = core
@@ -531,13 +544,16 @@ async fn import(
         Err(e) => return Err(e.to_string()),
     };
 
-    // A clip that lost its library file gets this copy in its place.
+    // A clip that lost its library file gets this copy in its place. The
+    // copy can land on the clip's old path, and a missing-file check may
+    // clear the flag before this runs; that clip is relinked too, or the
+    // copy would be taken for a duplicate below and deleted.
     let relinked = core
         .db(|c| {
             let rel = core.library.relative(&copied.path).unwrap_or_default();
             c.query_row(
                 "update clip set file_path = ?2, file_missing = 0
-                 where content_hash = ?1 and file_missing = 1
+                 where content_hash = ?1 and (file_missing = 1 or file_path = ?2)
                  returning id, cache_ready",
                 params![copied.hash, rel],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, bool>(1)?)),

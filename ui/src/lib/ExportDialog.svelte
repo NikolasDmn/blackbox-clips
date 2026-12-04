@@ -74,8 +74,14 @@
   // Re-estimate whenever a choice changes.
   let timer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
+  let lastAsked = '';
   $effect(() => {
     const s = { ...$state.snapshot(settings), mix: $state.snapshot(mix) };
+    // A new mix array with the same values is not a change; restarting the
+    // timer for it could keep the estimate from ever being asked for.
+    const key = JSON.stringify(s);
+    if (key === lastAsked) return;
+    lastAsked = key;
     clearTimeout(timer);
     timer = setTimeout(async () => {
       const mine = ++seq;
