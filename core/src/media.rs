@@ -284,6 +284,111 @@ pub fn proxy_args(src: &Path, out: &Path, mode: ProxyMode) -> Vec<std::ffi::OsSt
     a
 }
 
+/// Proxy arguments for a clip whose first `start` seconds can't be decoded.
+/// Decoding begins at `start`, the gap is filled with black so the proxy
+/// keeps the original timeline (audio is cut separately and stays in sync),
+/// and stray bad frames later on are skipped instead of failing the job.
+pub fn proxy_args_from(src: &Path, out: &Path, start: f64) -> Vec<std::ffi::OsString> {
+    let mut a: Vec<std::ffi::OsString> = vec!["-hide_banner".into(), "-y".into()];
+    a.extend(["-max_error_rate".into(), "1".into()]);
+    if start > 0.0 {
+        a.extend(["-ss".into(), format!("{start:.3}").into()]);
+    }
+    a.push("-i".into());
+    a.push(src.into());
+    a.extend(["-map", "0:v:0", "-an", "-sn", "-dn"].map(Into::into));
+    if start > 0.0 {
+        a.extend([
+            "-vf".into(),
+            format!("tpad=start_duration={start:.3}:color=black").into(),
+        ]);
+    }
+    a.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+            "-progress",
+            "pipe:1",
+            "-nostats",
+        ]
+        .map(Into::into),
+    );
+    a.push(out.into());
+    a
+}
+
+#[derive(Deserialize)]
+struct RawFrames {
+    #[serde(default)]
+    frames: Vec<RawFrame>,
+}
+
+#[derive(Deserialize)]
+struct RawFrame {
+    key_frame: Option<i64>,
+    pts_time: Option<String>,
+    best_effort_timestamp_time: Option<String>,
+    pix_fmt: Option<String>,
+}
+
+/// From ffprobe's frame list, the time of the first key frame after which
+/// the video decodes cleanly: it and the next frames have the clip's usual
+/// pixel format. Broken data tends to decode as odd formats (`gray10le`).
+pub fn first_good_keyframe(json: &str) -> Option<f64> {
+    const RUN: usize = 10;
+    let raw: RawFrames = serde_json::from_str(json).ok()?;
+    let mut counts = std::collections::HashMap::<&str, usize>::new();
+    for f in &raw.frames {
+        if let Some(p) = f.pix_fmt.as_deref() {
+            *counts.entry(p).or_default() += 1;
+        }
+    }
+    let usual = counts.into_iter().max_by_key(|(_, n)| *n)?.0;
+    let ok = |f: &RawFrame| f.pix_fmt.as_deref() == Some(usual);
+    let time = |f: &RawFrame| {
+        f.pts_time
+            .as_deref()
+            .or(f.best_effort_timestamp_time.as_deref())
+            .and_then(|t| t.parse::<f64>().ok())
+    };
+    let frames = &raw.frames;
+    (0..frames.len())
+        .find(|&i| {
+            frames[i].key_frame == Some(1)
+                && time(&frames[i]).is_some()
+                && frames[i..(i + RUN).min(frames.len())].iter().all(ok)
+        })
+        .and_then(|i| time(&frames[i]))
+        .map(|t| t.max(0.0))
+}
+
+/// Decode the first `secs` seconds of video to find where it starts to
+/// decode cleanly. `None` when no clean key frame turns up.
+pub async fn find_good_start(tools: &Tools, file: &Path, secs: u32) -> Option<f64> {
+    let out = command(&tools.ffprobe)
+        .args(["-v", "quiet", "-select_streams", "v:0", "-read_intervals"])
+        .arg(format!("%+{secs}"))
+        .args([
+            "-show_entries",
+            "frame=key_frame,pts_time,best_effort_timestamp_time,pix_fmt",
+            "-of",
+            "json",
+        ])
+        .arg(file)
+        .output()
+        .await
+        .ok()?;
+    first_good_keyframe(&String::from_utf8_lossy(&out.stdout))
+}
+
 pub fn audio_args(src: &Path, track: usize, out: &Path) -> Vec<std::ffi::OsString> {
     let mut a: Vec<std::ffi::OsString> = vec!["-hide_banner".into(), "-y".into(), "-i".into()];
     a.push(src.into());
@@ -397,6 +502,41 @@ pub fn error_lines(stderr: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_where_a_broken_start_ends() {
+        let frame = |k: i64, t: f64, p: &str| {
+            format!(r#"{{"key_frame":{k},"pts_time":"{t:.6}","pix_fmt":"{p}"}}"#)
+        };
+        let mut frames = vec![
+            frame(1, 0.0, "gray10le"),
+            frame(0, 0.033, "yuv420p"),
+            frame(0, 0.066, "gray"),
+        ];
+        // A key frame at 0.1 s with a bad frame right after it is not clean yet.
+        frames.push(frame(1, 0.1, "yuv420p"));
+        frames.push(frame(0, 0.133, "gray10le"));
+        for i in 0..40 {
+            let t = 2.0 + i as f64 / 30.0;
+            frames.push(frame((i % 30 == 0) as i64, t, "yuv420p"));
+        }
+        let json = format!(r#"{{"frames":[{}]}}"#, frames.join(","));
+        assert_eq!(first_good_keyframe(&json), Some(2.0));
+        assert_eq!(first_good_keyframe(r#"{"frames":[]}"#), None);
+    }
+
+    #[test]
+    fn pads_a_proxy_that_starts_late() {
+        let a: Vec<String> = proxy_args_from(Path::new("in.mp4"), Path::new("out.mp4"), 2.5)
+            .iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect();
+        let at = |x: &str| a.iter().position(|v| v == x).unwrap();
+        assert!(at("-ss") < at("-i"), "{a:?}");
+        assert_eq!(a[at("-ss") + 1], "2.500");
+        assert_eq!(a[at("-vf") + 1], "tpad=start_duration=2.500:color=black");
+        assert_eq!(a[at("-max_error_rate") + 1], "1");
+    }
 
     #[test]
     fn keeps_the_lines_before_conversion_failed() {

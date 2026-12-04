@@ -813,7 +813,11 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         .map(|d| (d as f64 / 1000.0 * 0.1).min(5.0))
         .unwrap_or(0.0);
     let thumb = dir.join("thumb.jpg");
-    media::run_ffmpeg(
+    // Some recordings start with video that can't be decoded (an NVIDIA
+    // Instant Replay save can begin mid-stream). Found lazily, only once a
+    // step has failed, and shared by the retries below.
+    let mut good_start: Option<Option<f64>> = None;
+    let first = media::run_ffmpeg(
         &core.tools,
         media::thumb_args(&src, at, &thumb),
         &thumb,
@@ -821,8 +825,28 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         |_| {},
         cancelled,
     )
-    .await
-    .map_err(|e| format!("thumbnail: {}", map(e)))?;
+    .await;
+    match first {
+        Ok(()) => {}
+        Err(MediaError::Cancelled) => return Err(map(MediaError::Cancelled)),
+        Err(e) => {
+            let start = media::find_good_start(&core.tools, &src, 120).await;
+            good_start = Some(start);
+            let Some(start) = start else {
+                return Err(format!("thumbnail: {}", map(e)));
+            };
+            media::run_ffmpeg(
+                &core.tools,
+                media::thumb_args(&src, start.max(at), &thumb),
+                &thumb,
+                None,
+                |_| {},
+                cancelled,
+            )
+            .await
+            .map_err(|e| format!("thumbnail: {}", map(e)))?;
+        }
+    }
     core.emit(Event::Library);
     ctx.progress(0.05);
 
@@ -834,7 +858,7 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
     } else {
         0.8
     };
-    media::run_ffmpeg(
+    let first = media::run_ffmpeg(
         &core.tools,
         media::proxy_args(&src, &part, mode),
         &part,
@@ -842,8 +866,33 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         |f| ctx.progress(0.05 + f * weight),
         cancelled,
     )
-    .await
-    .map_err(|e| format!("playback video: {}", map(e)))?;
+    .await;
+    match first {
+        Ok(()) => {}
+        Err(MediaError::Cancelled) => return Err(map(MediaError::Cancelled)),
+        Err(e) => {
+            let start = match good_start {
+                Some(s) => s,
+                None => media::find_good_start(&core.tools, &src, 120).await,
+            };
+            let Some(start) = start else {
+                return Err(format!("playback video: {}", map(e)));
+            };
+            core.log(&format!(
+                "clip {clip_id}: video can't be decoded before {start:.2}s ({e}), filling it with black"
+            ));
+            media::run_ffmpeg(
+                &core.tools,
+                media::proxy_args_from(&src, &part, start),
+                &part,
+                dur,
+                |f| ctx.progress(0.05 + f * weight),
+                cancelled,
+            )
+            .await
+            .map_err(|e| format!("playback video: {}", map(e)))?;
+        }
+    }
     std::fs::rename(&part, &proxy).map_err(|e| e.to_string())?;
 
     let n = tracks.max(0) as usize;
