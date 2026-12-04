@@ -240,10 +240,6 @@
         <BulkBar ids={[...picked]} onclear={() => (picked = new Set())} />
       {/if}
 
-      {#if store.error}
-        <div class="error mono">{store.error}</div>
-      {/if}
-
       {#if store.clipsLoaded && store.clips.length === 0 && (filtered || f.favourite || f.game !== null)}
         <div class="empty">
           <p>No clips match.</p>
@@ -712,13 +708,6 @@
     color: var(--muted);
     font-size: 11px;
     word-break: break-all;
-  }
-  .error {
-    padding: 8px 12px;
-    border: 1px solid var(--bad);
-    border-radius: var(--radius);
-    color: var(--bad);
-    font-size: 12px;
   }
   footer {
     height: 28px;

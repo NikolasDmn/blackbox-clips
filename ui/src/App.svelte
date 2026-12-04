@@ -7,7 +7,6 @@
   import Settings from './views/Settings.svelte';
   import Showcase from './views/Showcase.svelte';
   import Trash from './views/Trash.svelte';
-  import SyncSpike from './spike/SyncSpike.svelte';
   import { store } from './lib/store.svelte';
   import ImportFiles from './lib/ImportFiles.svelte';
   import { applyScale, prefs, SCALES } from './lib/prefs.svelte';
@@ -85,8 +84,11 @@
   onkeydown={zoomKeys}
 />
 
-{#if current === 'spike'}
-  <SyncSpike />
+{#if current === 'spike' && import.meta.env.DEV}
+  <!-- The M0 sync spike, only in development builds. -->
+  {#await import('./spike/SyncSpike.svelte') then m}
+    <m.default />
+  {/await}
 {:else if current === 'inbox'}
   <Inbox />
 {:else if current === 'organize'}

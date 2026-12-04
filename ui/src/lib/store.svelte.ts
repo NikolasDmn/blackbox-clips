@@ -18,6 +18,38 @@ import {
   type Tag,
 } from './api';
 
+// The library view (game, people, tags, favourites, sort) is remembered on
+// this device between launches. Search text is not.
+const VIEW_KEY = 'blackbox.view';
+const SORTS: ClipSort[] = ['added', 'recorded', 'name'];
+
+function loadView(): { filter: ClipFilter; sort: ClipSort } {
+  const base = { filter: noFilter(), sort: 'added' as ClipSort };
+  try {
+    const v = JSON.parse(localStorage.getItem(VIEW_KEY) ?? 'null') as {
+      filter?: Partial<ClipFilter>;
+      sort?: ClipSort;
+    } | null;
+    if (!v) return base;
+    const f = v.filter ?? {};
+    const ids = (x: unknown) => (Array.isArray(x) ? x.filter((n): n is number => typeof n === 'number') : []);
+    return {
+      filter: {
+        ...base.filter,
+        game: typeof f.game === 'number' ? f.game : null,
+        people: ids(f.people),
+        tags: ids(f.tags),
+        favourite: f.favourite === true,
+      },
+      sort: v.sort && SORTS.includes(v.sort) ? v.sort : 'added',
+    };
+  } catch {
+    return base;
+  }
+}
+
+const savedView = loadView();
+
 class Store {
   library = $state<LibraryInfo | null>(null);
   games = $state<Game[]>([]);
@@ -31,8 +63,8 @@ class Store {
   settings = $state<AppSettings | null>(null);
   error = $state('');
 
-  filter = $state<ClipFilter>(noFilter());
-  sort = $state<ClipSort>('added');
+  filter = $state<ClipFilter>(savedView.filter);
+  sort = $state<ClipSort>(savedView.sort);
   selected = $state<number | null>(null);
   /** When the user asked to open a clip, for the click-to-playing time. */
   openRequestedAt: number | null = null;
@@ -69,8 +101,10 @@ class Store {
       } else {
         this.pending.add(e);
       }
-      // Progress events can come several times a second; batch them.
-      this.timer ??= setTimeout(() => this.flush(), 150);
+      // Progress events can come several times a second; batch them. While
+      // jobs run, each clip sends several library events, so wait longer and
+      // reload the grid less often.
+      this.timer ??= setTimeout(() => this.flush(), this.activeJobs > 0 ? 500 : 150);
     });
   }
 
@@ -159,14 +193,24 @@ class Store {
     });
   }
 
+  private saveView(): void {
+    try {
+      localStorage.setItem(VIEW_KEY, JSON.stringify({ filter: { ...this.filter, q: '' }, sort: this.sort }));
+    } catch {
+      // Not remembered; it still applies until the app closes.
+    }
+  }
+
   setFilter(patch: Partial<ClipFilter>): void {
     this.filter = { ...this.filter, ...patch };
+    this.saveView();
     void this.refreshClips();
   }
 
   /** Show everything, or one game. Clears the other filters. */
   setGame(id: number | null): void {
     this.filter = { ...noFilter(), game: id };
+    this.saveView();
     void this.refreshClips();
   }
 
@@ -177,6 +221,7 @@ class Store {
 
   setSort(sort: ClipSort): void {
     this.sort = sort;
+    this.saveView();
     void this.refreshClips();
   }
 }
