@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { api, type InboxEntry, type InboxStatus } from '../lib/api';
+  import { api, VIDEO_EXTS, type InboxEntry, type InboxStatus } from '../lib/api';
   import { bytes, date } from '../lib/format';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
@@ -11,6 +11,7 @@
   let newPath = $state('');
   let message = $state('');
   let busy = $state(false);
+  let filePicker = $state<HTMLInputElement>();
   /** Null until the user touches it; then their choice beats the setting. */
   let deleteChoice = $state<boolean | null>(null);
   const deleteOriginals = $derived(deleteChoice ?? store.settings?.deleteOriginals ?? false);
@@ -143,6 +144,21 @@
         {/if}
         <input class="mono" type="text" placeholder="/path/to/clips" bind:value={newPath} aria-label="Folder path" />
         <button type="submit" disabled={busy || !newPath.trim()}>Add</button>
+        <div class="grow"></div>
+        <button type="button" onclick={() => filePicker?.click()}>Add files…</button>
+        <span class="muted small">or drop videos anywhere</span>
+        <input
+          bind:this={filePicker}
+          type="file"
+          multiple
+          accept={VIDEO_EXTS.map((x) => `.${x}`).join(',')}
+          hidden
+          onchange={(e) => {
+            const picked = [...(e.currentTarget.files ?? [])];
+            e.currentTarget.value = '';
+            if (picked.length) store.dropped = picked;
+          }}
+        />
       </form>
     </section>
 

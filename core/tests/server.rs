@@ -1128,3 +1128,165 @@ async fn bakes_cuts_in_save_mode_and_deletes_clips_to_trash() {
         .collect();
     assert_eq!(gone.len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_a_dropped_file() {
+    if !have_ffmpeg() {
+        eprintln!("skipping: ffmpeg not found");
+        return;
+    }
+    let s = setup();
+    s.core.start(1);
+    let file = s.dir.path().join("loose.mp4");
+    make_clip(&file);
+    let bytes = std::fs::read(&file).unwrap();
+
+    let bad_name = Request::post("/api/import/file?name=notes.txt&game=Apex")
+        .header("x-blackbox-token", TOKEN)
+        .body(Body::from("x"))
+        .unwrap();
+    assert_eq!(send(&s, bad_name).await.status(), StatusCode::BAD_REQUEST);
+
+    let req = Request::post(
+        "/api/import/file?name=..%2F..%2Fmy%20clip.mp4&game=Apex&modifiedMs=1700000000000",
+    )
+    .header("x-blackbox-token", TOKEN)
+    .body(Body::from(bytes.clone()))
+    .unwrap();
+    let res = send(&s, req).await;
+    assert_eq!(res.status(), StatusCode::OK);
+
+    wait_for("dropped clip imported", async || {
+        let clips = json(send(&s, get("/api/clips")).await).await;
+        clips.as_array().unwrap().len() == 1
+    })
+    .await;
+    let clips = json(send(&s, get("/api/clips")).await).await;
+    assert_eq!(clips[0]["name"], "my clip");
+    assert_eq!(clips[0]["game"], "Apex");
+    assert!(clips[0]["recordedAt"]
+        .as_str()
+        .unwrap()
+        .starts_with("2023-11-14"));
+    let detail = json(send(&s, get(&format!("/api/clips/{}", clips[0]["id"]))).await).await;
+    let copy = s.core.library.resolve(detail["filePath"].as_str().unwrap());
+    assert_eq!(std::fs::read(copy).unwrap(), bytes);
+    let uploads = s.core.library.root.join("uploads");
+    wait_for("staged copy removed", async || {
+        std::fs::read_dir(&uploads).map_or(true, |mut d| d.next().is_none())
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn moves_the_library_and_switches_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut library = Library::open(dir.path().join("old")).unwrap();
+    let pointer = dir.path().join("config").join("library-location.txt");
+    library.pointer = Some(pointer.clone());
+    std::fs::create_dir_all(library.clips_dir().join("Apex")).unwrap();
+    std::fs::write(library.clips_dir().join("Apex").join("a.mp4"), b"clip data").unwrap();
+    std::fs::write(library.tmp_dir().join("scratch.part"), b"skip me").unwrap();
+    let core = Core::open(library, Tools::locate(), None).unwrap();
+    core.db(|c| c.execute("insert into game (id, name) values (1, 'Apex')", []))
+        .unwrap();
+    let s = Setup {
+        dir,
+        core: core.clone(),
+        config: Config {
+            ui_dir: None,
+            allowed_origins: vec![],
+            token: TOKEN.into(),
+            fixtures_dir: None,
+        },
+    };
+    s.core.start(1);
+    let info = json(send(&s, get("/api/library")).await).await;
+    assert_eq!(info["canChangeLocation"], true);
+
+    let inside = s.dir.path().join("old").join("sub");
+    let res = send(
+        &s,
+        post(
+            "/api/library/location",
+            serde_json::json!({ "path": inside, "mode": "move" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST, "not inside itself");
+
+    let new = s.dir.path().join("new");
+    let res = send(
+        &s,
+        post(
+            "/api/library/location",
+            serde_json::json!({ "path": new, "mode": "move" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    wait_for("move job", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        let j = &jobs[0];
+        assert_ne!(j["state"], "failed", "{j:?}");
+        j["kind"] == "move_library" && j["state"] == "done"
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(new.join("clips").join("Apex").join("a.mp4")).unwrap(),
+        b"clip data"
+    );
+    assert!(!new.join("tmp").join("scratch.part").exists());
+    assert!(
+        s.dir
+            .path()
+            .join("old")
+            .join("clips")
+            .join("Apex")
+            .join("a.mp4")
+            .exists(),
+        "old library untouched"
+    );
+    assert_eq!(blackbox_core::library::read_pointer(&pointer).unwrap(), new);
+    let info = json(send(&s, get("/api/library")).await).await;
+    assert_eq!(info["pendingLocation"], new.to_string_lossy().as_ref());
+
+    // The copy opens as a library with the game, and the move job is done there.
+    let moved = Core::open(Library::open(&new).unwrap(), Tools::locate(), None).unwrap();
+    let games: i64 = moved
+        .db(|c| c.query_row("select count(*) from game", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(games, 1);
+    let open_jobs: i64 = moved
+        .db(|c| {
+            c.query_row(
+                "select count(*) from job where state in ('queued', 'running')",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(open_jobs, 0);
+
+    // Switching needs a folder that holds a library.
+    let res = send(
+        &s,
+        post(
+            "/api/library/location",
+            serde_json::json!({ "path": s.dir.path().join("config"), "mode": "switch" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    let old = s.dir.path().join("old");
+    let res = send(
+        &s,
+        post(
+            "/api/library/location",
+            serde_json::json!({ "path": old, "mode": "switch" }),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), StatusCode::OK);
+    assert_eq!(blackbox_core::library::read_pointer(&pointer).unwrap(), old);
+}

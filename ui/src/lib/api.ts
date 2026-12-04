@@ -98,6 +98,11 @@ export interface LibraryInfo {
   canPickFolders: boolean;
   /** Only the desktop app can start at sign-in. */
   canStartAtLogin: boolean;
+  /** False when the location is fixed by --library or BLACKBOX_LIBRARY. */
+  canChangeLocation: boolean;
+  canRestart: boolean;
+  /** Where the library will be after a restart, once it was changed. */
+  pendingLocation: string | null;
 }
 
 export interface Game {
@@ -230,7 +235,7 @@ export interface InboxEntry {
 
 export interface Job {
   id: number;
-  kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'bake' | 'unknown';
+  kind: 'import' | 'build_cache' | 'waveforms' | 'export' | 'bake' | 'move_library' | 'unknown';
   label: string;
   state: 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
   progress: number;
@@ -347,6 +352,10 @@ export const api = {
   rescan: () => request<unknown>('POST', '/api/inbox/rescan', {}),
   importPaths: (paths: string[], deleteOriginals = false) =>
     request<{ queued: number }>('POST', '/api/import', { paths, deleteOriginals }),
+  pickFolder: (title: string) => request<{ path: string | null }>('POST', '/api/pick-folder', { title }),
+  changeLocation: (path: string, mode: 'move' | 'switch') =>
+    request<unknown>('POST', '/api/library/location', { path, mode }),
+  restart: () => request<unknown>('POST', '/api/restart', {}),
   settings: () => getJson<AppSettings>('/api/settings'),
   saveSettings: (s: AppSettings) => request<AppSettings>('PUT', '/api/settings', s),
   bakePreview: (id: number, mode: 'fast' | 'accurate') =>
@@ -359,6 +368,35 @@ export const api = {
 };
 
 export const listFixtures = api.fixtures;
+
+/** Video file types the core imports. Matches the core's list. */
+export const VIDEO_EXTS = ['mp4', 'mkv', 'mov', 'webm', 'avi', 'm4v', 'flv', 'ts'];
+
+export const isVideoFile = (name: string) => VIDEO_EXTS.includes(name.split('.').pop()?.toLowerCase() ?? '');
+
+/** Send one video file to the core for import. `onProgress` gets 0..1. */
+export function importFile(file: File, game: string, onProgress: (f: number) => void): Promise<void> {
+  const { base, token } = endpoint();
+  const q = new URLSearchParams({ name: file.name, game, modifiedMs: String(file.lastModified) });
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${base}/api/import/file?${q}`);
+    xhr.setRequestHeader('x-blackbox-token', token);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total);
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      let msg = `HTTP ${xhr.status}`;
+      try {
+        msg = (JSON.parse(xhr.responseText) as { error?: string }).error ?? msg;
+      } catch {
+        // Not JSON.
+      }
+      reject(new ApiError(msg));
+    };
+    xhr.onerror = () => reject(new ApiError('the upload failed'));
+    xhr.send(file);
+  });
+}
 
 export type CoreEvent = 'jobs' | 'inbox' | 'library' | 'settings' | 'all';
 

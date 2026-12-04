@@ -28,6 +28,10 @@ pub enum JobKind {
         /// verified by size and hash and ffprobe can read it.
         #[serde(default)]
         delete_original: bool,
+        /// The file was dropped or picked in the app and staged under the
+        /// library's `uploads/` folder; remove that staged copy afterwards.
+        #[serde(default)]
+        uploaded: bool,
     },
     /// Build proxy video, one audio file per track and a thumbnail.
     BuildCache { clip_id: i64 },
@@ -46,6 +50,8 @@ pub enum JobKind {
     /// Save storage mode only: render the saved cuts and mix into the
     /// library file itself.
     Bake { clip_id: i64, mode: export::CutMode },
+    /// Copy the whole library to a new folder and switch to it on restart.
+    MoveLibrary { to: String },
 }
 
 impl JobKind {
@@ -56,6 +62,7 @@ impl JobKind {
             JobKind::Waveforms { .. } => "waveforms",
             JobKind::Export { .. } => "export",
             JobKind::Bake { .. } => "bake",
+            JobKind::MoveLibrary { .. } => "move_library",
         }
     }
 }
@@ -147,6 +154,7 @@ pub fn list(core: &Core) -> Vec<JobView> {
                         .unwrap_or_else(|_| format!("clip {clip_id}"));
                     ("export".to_string(), export::output_stem(&name, part))
                 }
+                Ok(JobKind::MoveLibrary { to }) => ("move_library".to_string(), to),
                 Err(_) => ("unknown".to_string(), String::new()),
             };
             Ok(JobView {
@@ -258,7 +266,14 @@ pub async fn worker(core: Arc<Core>) {
                         path,
                         game,
                         delete_original,
-                    } => import(&ctx, Path::new(path), game, *delete_original).await,
+                        uploaded,
+                    } => {
+                        let r = import(&ctx, Path::new(path), game, *delete_original).await;
+                        if *uploaded {
+                            crate::upload::remove_staged(&core, Path::new(path));
+                        }
+                        r
+                    }
                     JobKind::BuildCache { clip_id } => {
                         build_cache(&ctx, *clip_id).await.map(|_| None)
                     }
@@ -273,6 +288,9 @@ pub async fn worker(core: Arc<Core>) {
                     } => run_export(&ctx, *clip_id, segments, settings, *part).await,
                     JobKind::Bake { clip_id, mode } => {
                         crate::bake::run(&ctx, *clip_id, *mode).await.map(|_| None)
+                    }
+                    JobKind::MoveLibrary { to } => {
+                        crate::relocate::run(&ctx, Path::new(to)).await.map(Some)
                     }
                 };
                 if let JobKind::Import { .. } = &kind {

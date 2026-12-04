@@ -10,6 +10,7 @@
     waveforms: 'Waveforms',
     export: 'Export',
     bake: 'Bake',
+    move_library: 'Move library',
     unknown: 'Job',
   } as const;
 </script>

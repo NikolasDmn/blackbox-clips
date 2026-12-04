@@ -1,10 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, type AppSettings, type Preset } from '../lib/api';
+  import Confirm from '../lib/Confirm.svelte';
+  import { bytes } from '../lib/format';
   import Header from '../lib/Header.svelte';
   import { store } from '../lib/store.svelte';
 
   const SECTIONS = [
+    ['library', 'Library'],
     ['storage', 'Storage'],
     ['playback', 'Playback'],
     ['encoding', 'Encoding'],
@@ -20,6 +23,46 @@
   let error = $state('');
   let busy = $state(false);
   let ffmpegText = $state('');
+
+  // Library location: acts right away, after its own confirmation.
+  let newRoot = $state('');
+  let confirmLocation = $state<'move' | 'switch' | null>(null);
+  let locationMsg = $state('');
+  const moving = $derived(
+    store.jobs.some((j) => j.kind === 'move_library' && (j.state === 'queued' || j.state === 'running')),
+  );
+
+  async function browse() {
+    try {
+      const { path } = await api.pickFolder('Choose a folder for the library');
+      if (path) newRoot = path;
+    } catch (e) {
+      locationMsg = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function applyLocation() {
+    const mode = confirmLocation;
+    confirmLocation = null;
+    if (!mode) return;
+    locationMsg = '';
+    try {
+      await api.changeLocation(newRoot.trim(), mode);
+      locationMsg =
+        mode === 'move' ? 'Copying the library. Progress is in the jobs list.' : 'Restart to use that library.';
+      await store.refreshLibrary();
+    } catch (e) {
+      locationMsg = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function restartNow() {
+    try {
+      await api.restart();
+    } catch (e) {
+      locationMsg = e instanceof Error ? e.message : String(e);
+    }
+  }
 
   onMount(async () => {
     try {
@@ -81,6 +124,53 @@
 
     {#if draft}
       <div class="content">
+        <section class="panel" id="library">
+          <span class="title">Library</span>
+          {#if store.library}
+            {@const lib = store.library}
+            <p class="row">Location <span class="mono path">{lib.root}</span></p>
+            {#if lib.pendingLocation}
+              <p class="warn">
+                From the next start the library is <span class="mono">{lib.pendingLocation}</span>. Changes you make
+                before then stay in the current one.
+              </p>
+              {#if lib.canRestart}
+                <button class="primary start" onclick={restartNow}>Restart now</button>
+              {:else}
+                <p class="muted small">Restart the server to use it.</p>
+              {/if}
+            {:else if !lib.canChangeLocation}
+              <p class="muted small">
+                The location is set when the app starts (--library or BLACKBOX_LIBRARY), so it cannot be changed here.
+              </p>
+            {:else}
+              <div class="row wide">
+                <input
+                  type="text"
+                  class="mono"
+                  bind:value={newRoot}
+                  placeholder="New folder"
+                  aria-label="New library folder"
+                />
+                {#if lib.canPickFolders}<button onclick={browse}>Browse…</button>{/if}
+              </div>
+              <div class="row">
+                <button onclick={() => (confirmLocation = 'move')} disabled={!newRoot.trim() || moving}>
+                  Move library here…
+                </button>
+                <button onclick={() => (confirmLocation = 'switch')} disabled={!newRoot.trim() || moving}>
+                  Use the library in this folder…
+                </button>
+              </div>
+              <p class="muted small">
+                Move copies everything to an empty folder and checks every file. Use switches to a library that is
+                already in that folder. Both take effect after a restart.
+              </p>
+            {/if}
+            {#if locationMsg && !lib.pendingLocation}<p class="small">{locationMsg}</p>{/if}
+          {/if}
+        </section>
+
         <section class="panel" id="storage">
           <span class="title">Storage</span>
           <fieldset>
@@ -219,6 +309,36 @@
   </div>
 </div>
 
+{#if confirmLocation === 'move' && store.library}
+  <Confirm
+    title="Move library"
+    action="Copy library"
+    onconfirm={applyLocation}
+    oncancel={() => (confirmLocation = null)}
+  >
+    <p>
+      Every file in the library is copied to <span class="mono">{newRoot}</span> and checked by size and hash. It needs
+      about <span class="mono">{bytes(store.library.sizeBytes)}</span> of free space there, plus the playback cache.
+    </p>
+    <p>
+      When the copy is done, restart to use it. The current folder stays exactly as it is; delete it yourself once you
+      are happy with the new one.
+    </p>
+  </Confirm>
+{:else if confirmLocation === 'switch' && store.library}
+  <Confirm
+    title="Use another library"
+    action="Use this library"
+    onconfirm={applyLocation}
+    oncancel={() => (confirmLocation = null)}
+  >
+    <p>From the next start the app uses the library in <span class="mono">{newRoot}</span>.</p>
+    <p>
+      The current library stays in <span class="mono">{store.library.root}</span>, unchanged, and you can switch back.
+    </p>
+  </Confirm>
+{/if}
+
 <style>
   .app {
     height: 100vh;
@@ -290,6 +410,14 @@
     align-items: center;
     gap: 8px;
     font-size: 13px;
+  }
+  .path {
+    color: var(--muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .start {
+    align-self: flex-start;
   }
   .row input[type='number'] {
     width: 72px;

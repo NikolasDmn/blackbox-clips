@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
-    let mut library = blackbox_core::library::default_root();
+    let mut library: Option<PathBuf> = None;
     let mut ui = Some(PathBuf::from("ui/dist"));
     let mut fixtures = None;
     let mut port = 0u16;
@@ -21,7 +21,7 @@ async fn main() -> std::io::Result<()> {
                 .unwrap_or_else(|| usage(&format!("{arg} needs a value")))
         };
         match arg.as_str() {
-            "--library" => library = value().into(),
+            "--library" => library = Some(value().into()),
             "--ui" => ui = Some(value().into()),
             "--no-ui" => ui = None,
             "--fixtures" | "--media" => fixtures = Some(PathBuf::from(value())),
@@ -31,7 +31,10 @@ async fn main() -> std::io::Result<()> {
         }
     }
 
-    let library = blackbox_core::Library::open(library)?;
+    let library = match library {
+        Some(dir) => blackbox_core::Library::open(dir)?,
+        None => blackbox_core::library::open_default()?,
+    };
     let core = blackbox_core::Core::open(library, blackbox_core::media::Tools::locate(), None)
         .map_err(std::io::Error::other)?;
     core.start(2);

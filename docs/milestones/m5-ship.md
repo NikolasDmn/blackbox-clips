@@ -13,9 +13,11 @@ Goal: an installable Windows app with settings, the Save storage mode, and the t
 - **Size warnings.** The export warning can be switched off.
 - **ffmpeg folder.** Leave empty for the bundled copy, or point at a folder with ffmpeg and ffprobe. Used from the next start.
 - **Start at sign-in.** Desktop only and off by default. The app starts hidden with a tray icon (left click opens it, the menu has Open and Quit). The setting lives in the core and the desktop shell registers the sign-in entry; the browser build shows the option as unavailable.
+- **Import single files.** Drop video files anywhere on the window, or use "Add files…" in the inbox, and pick a game. The UI sends each file to the core over HTTP, so this works the same in the desktop app and in a browser; the file is staged in `uploads/` in the library and imported like an inbox file. The dropped file itself is not touched.
+- **Library location.** Settings, Library: "Move library here" copies every file to an empty folder (checked by size and hash, the database as a consistent snapshot) and "Use the library in this folder" switches to an existing one. Both apply after a restart, which the desktop app does with one button. The old folder is left as it was. The choice is kept in `library-location.txt` in the user's config folder, since the database lives inside the library; `--library` and `BLACKBOX_LIBRARY` still override it.
 - **Windows installer.** CI builds an NSIS installer (per-user install) with ffmpeg and ffprobe bundled next to the app and the ffmpeg licence included. The portable folder is still uploaded too.
 
-Not in this milestone: a Linux package (the tray needs libayatana-appindicator there, which the deb build will have to depend on), library location and watched folders in Settings (watched folders stay in the inbox), editable presets and quality floors, and the updater (M5.5).
+Not in this milestone: a Linux package (the tray needs libayatana-appindicator there, which the deb build will have to depend on), watched folders in Settings (they stay in the inbox), editable presets and quality floors, and the updater (M5.5).
 
 ## How to test
 
