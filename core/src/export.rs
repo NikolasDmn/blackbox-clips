@@ -56,6 +56,10 @@ pub struct Settings {
     pub video_kbps: Option<u32>,
     #[serde(default = "default_audio_kbps")]
     pub audio_kbps: u32,
+    /// The player's mix as it is now (volume, mute, solo applied), used
+    /// instead of the saved mix. Tracks not listed keep their saved values.
+    #[serde(default)]
+    pub mix: Option<Vec<crate::edit::TrackMix>>,
 }
 
 impl Default for Settings {
@@ -70,6 +74,7 @@ impl Default for Settings {
             size_limit_mb: None,
             video_kbps: None,
             audio_kbps: default_audio_kbps(),
+            mix: None,
         }
     }
 }
@@ -468,10 +473,20 @@ pub fn outputs(segments: &[Segment], output: Output) -> Vec<(Vec<Segment>, Optio
 pub fn tracks_out(info: &ClipInfo, settings: &Settings) -> Vec<TrackOut> {
     info.tracks
         .iter()
+        .map(|(idx, label, gain, muted)| {
+            let live = settings
+                .mix
+                .as_ref()
+                .and_then(|m| m.iter().find(|t| t.idx == *idx));
+            match live {
+                Some(t) => (*idx, label, t.gain, t.muted),
+                None => (*idx, label, *gain, *muted),
+            }
+        })
         .filter(|t| !t.3 || settings.keep_muted)
         .map(|(idx, label, gain, muted)| TrackOut {
-            idx: *idx,
-            gain: if *muted { 0.0 } else { *gain },
+            idx,
+            gain: if muted { 0.0 } else { gain },
             label: label.clone(),
         })
         .collect()
@@ -884,6 +899,22 @@ mod tests {
         assert_eq!(
             outputs(&segs[..1], Output::Separate),
             vec![(segs[..1].to_vec(), None)]
+        );
+    }
+
+    #[test]
+    fn the_live_mix_overrides_the_saved_one() {
+        let i = info();
+        let live = |idx, gain, muted| crate::edit::TrackMix { idx, gain, muted };
+        // Unmute track 1 at 150 percent, solo-style mute track 2, leave 0.
+        let s = Settings {
+            mix: Some(vec![live(1, 1.5, false), live(2, 1.0, true)]),
+            ..Default::default()
+        };
+        let t = tracks_out(&i, &s);
+        assert_eq!(
+            t.iter().map(|t| (t.idx, t.gain)).collect::<Vec<_>>(),
+            [(0, 1.0), (1, 1.5)]
         );
     }
 

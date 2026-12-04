@@ -119,6 +119,14 @@
   const mixDirty = $derived(
     clip !== null && clip.tracks.some((t, i) => Math.abs(t.gain - (gains[i] ?? 1)) > 0.001 || t.muted !== muted[i]),
   );
+  /** The mix as heard right now: volume, mute, and solo muting the rest. */
+  const liveMix = $derived(
+    clip?.tracks.map((t, i) => ({
+      idx: t.idx,
+      gain: gains[i] ?? 1,
+      muted: (muted[i] ?? false) || (anySolo && !solo[i]),
+    })) ?? [],
+  );
   const keptMs = $derived(seg.keptMs(segments));
   const cut = $derived(!seg.isWhole(segments, durationMs));
 
@@ -576,7 +584,7 @@
 {#if exporting && clip}
   <ExportDialog
     {clip}
-    {mixDirty}
+    mix={liveMix}
     segmentCount={segments.length}
     onclose={() => (exporting = false)}
     ondone={(msg) => {
