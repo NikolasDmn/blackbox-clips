@@ -371,20 +371,42 @@ pub async fn run_ffmpeg(
     let stderr = err_task.await.unwrap_or_default();
     if !status.success() {
         let _ = std::fs::remove_file(output);
-        let last = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("")
-            .trim();
-        return Err(MediaError::Failed("ffmpeg".into(), last.to_string()));
+        return Err(MediaError::Failed("ffmpeg".into(), error_lines(&stderr)));
     }
     Ok(())
+}
+
+/// The lines of ffmpeg's stderr that say what went wrong. Its last line is
+/// usually just "Conversion failed!", so keep the few lines before it too.
+pub fn error_lines(stderr: &str) -> String {
+    const GENERIC: [&str; 2] = ["Conversion failed!", "Exiting normally"];
+    let lines: Vec<&str> = stderr
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !GENERIC.iter().any(|g| l.starts_with(g)))
+        .collect();
+    let start = lines.len().saturating_sub(3);
+    let tail = lines[start..].join(" / ");
+    if tail.is_empty() {
+        "Conversion failed!".to_string()
+    } else {
+        tail
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_the_lines_before_conversion_failed() {
+        let err = "Input #0, mov\n  Stream #0:0: Video: h264\n[aac @ 0x1] Could not open encoder before EOF\n\
+                   [out#0/ipod @ 0x2] Nothing was written into output file\nConversion failed!\n";
+        let msg = error_lines(err);
+        assert!(msg.contains("Could not open encoder before EOF"), "{msg}");
+        assert!(!msg.contains("Conversion failed!"), "{msg}");
+        assert_eq!(error_lines("Conversion failed!\n"), "Conversion failed!");
+    }
 
     #[test]
     fn parses_a_three_track_mkv() {

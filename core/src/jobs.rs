@@ -822,7 +822,7 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         cancelled,
     )
     .await
-    .map_err(map)?;
+    .map_err(|e| format!("thumbnail: {}", map(e)))?;
     core.emit(Event::Library);
     ctx.progress(0.05);
 
@@ -843,7 +843,7 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
         cancelled,
     )
     .await
-    .map_err(map)?;
+    .map_err(|e| format!("playback video: {}", map(e)))?;
     std::fs::rename(&part, &proxy).map_err(|e| e.to_string())?;
 
     let n = tracks.max(0) as usize;
@@ -861,7 +861,7 @@ async fn build_cache(ctx: &JobCtx, clip_id: i64) -> Result<(), String> {
             cancelled,
         )
         .await
-        .map_err(map)?;
+        .map_err(|e| format!("audio track {}: {}", t + 1, map(e)))?;
         std::fs::rename(&part, &out).map_err(|e| e.to_string())?;
     }
 
