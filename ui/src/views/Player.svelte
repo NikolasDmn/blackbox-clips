@@ -17,6 +17,7 @@
   import { MultiTrackPlayer } from '../lib/player/MultiTrackPlayer';
   import * as seg from '../lib/segments';
   import PanelToggle from '../lib/PanelToggle.svelte';
+  import ClipFacts from '../lib/ClipFacts.svelte';
   import { prefs } from '../lib/prefs.svelte';
   import { History } from '../lib/history';
   import * as tl from '../lib/timeline';
@@ -837,6 +838,7 @@
         <div class="scroll">
           {#if clip}
             <ClipEditor {clip} />
+            <div class="facts"><ClipFacts {clip} /></div>
             <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
             {#if exports.length}
               <div class="exports">
@@ -1037,6 +1039,12 @@
   }
   .overlay p {
     margin: 0;
+  }
+  .facts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 14px 0;
   }
   .stage.full {
     position: fixed;

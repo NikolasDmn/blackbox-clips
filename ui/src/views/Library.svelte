@@ -1,8 +1,9 @@
 <script lang="ts">
   import { api, cacheUrl, sinceLaunch, type ClipDetail, type ClipSort } from '../lib/api';
-  import { bytes, channels, codec, date, duration, explainError } from '../lib/format';
+  import { bytes, date, duration, explainError } from '../lib/format';
   import BulkBar from '../lib/BulkBar.svelte';
   import ClipEditor from '../lib/ClipEditor.svelte';
+  import ClipFacts from '../lib/ClipFacts.svelte';
   import ContextMenu, { type MenuItem } from '../lib/ContextMenu.svelte';
   import Confirm from '../lib/Confirm.svelte';
   import Header from '../lib/Header.svelte';
@@ -333,29 +334,7 @@
               <img src={thumb(detail.id, detail.cacheReady)} alt="" onload={show} onerror={hide} />
             </div>
             <ClipEditor clip={detail} />
-            <div class="muted small">Recorded {date(detail.recordedAt ?? detail.addedAt)}</div>
-            <div class="mono tech">
-              {detail.width}×{detail.height} · {detail.fps ? Math.round(detail.fps) : '–'} fps · {codec(
-                detail.videoCodec,
-              )} · {bytes(detail.sizeBytes)}
-            </div>
-            <div>
-              <div class="heading">Audio tracks</div>
-              {#each detail.tracks as t (t.idx)}
-                <div class="track"><span>{t.label}</span><span class="muted">{channels(t.channels)}</span></div>
-              {/each}
-            </div>
-            <div class="mono path" title={detail.filePath}>{detail.filePath}</div>
-            {#if detail.fileMissing}
-              <div class="prep-error small">
-                The file is missing from the library folder. If you still have the original, import it again from the
-                Inbox to put it back. Until then it can play but not export.
-              </div>
-            {:else if store.library?.canReveal}
-              <button class="small" onclick={() => detail && void api.reveal({ target: 'clip', id: detail.id })}>
-                Show in folder
-              </button>
-            {/if}
+            <ClipFacts clip={detail} />
             {#if !detail.cacheReady && detail.prepError}
               <div class="prep-error small" title={detail.prepError}>
                 Couldn't prepare this clip for playback. {explainError(detail.prepError)}
@@ -470,9 +449,6 @@
     letter-spacing: 0.8px;
     text-transform: uppercase;
     padding: 0 10px 6px;
-  }
-  .details .heading {
-    padding: 0 0 6px;
   }
   .item {
     display: flex;
@@ -732,22 +708,6 @@
     border-radius: var(--radius);
     background: #17181a;
     overflow: hidden;
-  }
-  .tech {
-    color: var(--muted);
-    font-size: 12px;
-  }
-  .track {
-    display: flex;
-    justify-content: space-between;
-    padding: 5px 0;
-    border-bottom: 1px solid var(--line);
-    font-size: 13px;
-  }
-  .path {
-    color: var(--muted);
-    font-size: 11px;
-    word-break: break-all;
   }
   footer {
     height: 28px;
