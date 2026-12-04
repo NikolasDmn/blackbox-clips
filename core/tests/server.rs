@@ -382,6 +382,34 @@ async fn imports_a_clip_end_to_end() {
         serde_json::json!([{ "id": 1, "name": "Valorant", "count": 1 }])
     );
 
+    // Renaming the clip renames its file, and a new game moves it.
+    wait_for("jobs to finish", async || {
+        let jobs = json(send(&s, get("/api/jobs")).await).await;
+        jobs.as_array()
+            .unwrap()
+            .iter()
+            .all(|j| j["state"] == "done")
+    })
+    .await;
+    let res = json(
+        send(
+            &s,
+            request(
+                "PATCH",
+                "/api/clips/1",
+                serde_json::json!({ "name": "Ace: final", "game": "Apex" }),
+            ),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(res["fileNote"], serde_json::Value::Null);
+    let detail = json(send(&s, get("/api/clips/1")).await).await;
+    assert_eq!(detail["filePath"], "clips/Apex/Ace_ final.mkv");
+    let moved = s.core.library.resolve("clips/Apex/Ace_ final.mkv");
+    assert_eq!(std::fs::read(&moved).unwrap(), original_bytes);
+    assert!(!s.core.library.clips_dir().join("Valorant").exists());
+
     // Removing the clip does not bring the original back as new.
     let res = send(&s, request("DELETE", "/api/clips/1", serde_json::json!({}))).await;
     assert_eq!(res.status(), StatusCode::OK);

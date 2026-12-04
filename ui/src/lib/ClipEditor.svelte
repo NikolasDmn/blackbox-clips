@@ -14,6 +14,9 @@
   let people = $state<string[]>([]);
   let tags = $state<string[]>([]);
   let error = $state('');
+  let note = $state('');
+  let renaming = $state(false);
+  let nameBox = $state<HTMLInputElement>();
 
   // Reset the fields when another clip is shown or the saved values change.
   $effect(() => {
@@ -24,10 +27,17 @@
     tags = clip.tags;
     error = '';
   });
+  // A new clip starts with its name shown, not in edit mode.
+  $effect(() => {
+    void clip.id;
+    renaming = false;
+    note = '';
+  });
 
   async function save(f: () => Promise<unknown>) {
     try {
-      await f();
+      const res = (await f()) as { fileNote?: string | null } | undefined;
+      note = res?.fileNote ? `Saved. ${res.fileNote.charAt(0).toUpperCase()}${res.fileNote.slice(1)}.` : '';
       error = '';
     } catch (e) {
       error = e instanceof Error ? e.message : String(e);
@@ -36,9 +46,24 @@
 
   const id = $derived(clip.id);
 
+  function startRename() {
+    renaming = true;
+    name = clip.name;
+    requestAnimationFrame(() => nameBox?.select());
+  }
   function saveName() {
+    if (!renaming) return;
+    renaming = false;
     if (name.trim() && name !== clip.name) void save(() => api.updateClip(id, { name }));
     else name = clip.name;
+  }
+  function nameKey(e: KeyboardEvent) {
+    if (e.key === 'Enter') saveName();
+    else if (e.key === 'Escape') {
+      e.stopPropagation();
+      name = clip.name;
+      renaming = false;
+    }
   }
   function saveGame() {
     if (game.trim() && game !== clip.game) void save(() => api.updateClip(id, { game }));
@@ -68,7 +93,19 @@
 
 <div class="editor">
   <div class="row">
-    <input class="dname" bind:value={name} onblur={saveName} onkeydown={enterBlurs} aria-label="Clip name" />
+    {#if renaming}
+      <input
+        class="dname"
+        bind:this={nameBox}
+        bind:value={name}
+        onblur={saveName}
+        onkeydown={nameKey}
+        aria-label="Clip name"
+      />
+    {:else}
+      <h2 class="dname shown" title="Rename" ondblclick={startRename}>{clip.name}</h2>
+      <button class="rename" onclick={startRename} title="Rename the clip and its file">Rename</button>
+    {/if}
     <button
       class="fav"
       class:on={clip.favourite}
@@ -111,6 +148,8 @@
 
   {#if error}
     <div class="error mono">{error}</div>
+  {:else if note}
+    <div class="note">{note}</div>
   {/if}
 </div>
 
@@ -122,7 +161,7 @@
   }
   .row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 6px;
   }
   .heading {
@@ -168,6 +207,24 @@
     min-width: 0;
     font-size: 18px;
     font-weight: 700;
+  }
+  .dname.shown {
+    margin: 0;
+    padding: 3px 0;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+    cursor: text;
+  }
+  .rename {
+    align-self: flex-start;
+    margin-top: 3px;
+    font-size: 12px;
+    padding: 2px 8px;
+    color: var(--muted);
+  }
+  .note {
+    color: var(--muted);
+    font-size: 12px;
   }
   .fav {
     border: 0;

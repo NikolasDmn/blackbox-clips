@@ -513,6 +513,7 @@ async fn update_clip(
     UrlPath(id): UrlPath<i64>,
     Json(b): Json<ClipPatchBody>,
 ) -> ApiResult<serde_json::Value> {
+    let moves_file = b.name.is_some() || b.game.is_some();
     let patch = ClipPatch {
         name: b.name,
         notes: b.notes,
@@ -520,7 +521,15 @@ async fn update_clip(
         game: b.game,
     };
     change(&core, |c| organize::update_clip(c, id, &patch))?;
-    Ok(Json(serde_json::json!({ "ok": true })))
+    // The file on disk follows the clip's name and game.
+    let note = match moves_file {
+        true => match crate::files::sync_file_name(&core, id)? {
+            crate::files::Synced::Kept(why) => Some(why),
+            _ => None,
+        },
+        false => None,
+    };
+    Ok(Json(serde_json::json!({ "ok": true, "fileNote": note })))
 }
 
 #[derive(Deserialize)]
