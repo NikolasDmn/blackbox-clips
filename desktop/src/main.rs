@@ -15,6 +15,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::WindowEvent;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_updater::UpdaterExt;
 
 /// Set once the tray icon exists; closing the window then hides it.
 static IN_TRAY: AtomicBool = AtomicBool::new(false);
@@ -85,6 +86,126 @@ impl blackbox_core::app::Desktop for DesktopFiles {
             .set()
             .file_list(&[path])
             .map_err(|e| e.to_string())
+    }
+}
+
+/// Looks for a newer version on GitHub Releases and installs it when the
+/// user asks. A check only reads a small JSON file; nothing is downloaded
+/// until Update is pressed.
+struct DesktopUpdater {
+    app: AppHandle,
+    core: std::sync::Weak<blackbox_core::Core>,
+    found: std::sync::Mutex<Option<tauri_plugin_updater::Update>>,
+}
+
+impl DesktopUpdater {
+    fn set(&self, state: blackbox_core::app::UpdateState) {
+        if let Some(core) = self.core.upgrade() {
+            core.set_update(state);
+        }
+    }
+
+    fn failed(&self, what: &str, e: impl std::fmt::Display) {
+        if let Some(core) = self.core.upgrade() {
+            core.log(&format!("{what}: {e}"));
+        }
+        self.set(blackbox_core::app::UpdateState {
+            status: blackbox_core::app::UpdateStatus::Error,
+            error: Some(format!("{what}: {e}")),
+            ..Default::default()
+        });
+    }
+}
+
+impl blackbox_core::app::Updater for DesktopUpdater {
+    fn check(&self) {
+        use blackbox_core::app::{UpdateState, UpdateStatus};
+        let Some(this) = self
+            .app
+            .try_state::<Arc<DesktopUpdater>>()
+            .map(|s| s.inner().clone())
+        else {
+            return;
+        };
+        this.set(UpdateState {
+            status: UpdateStatus::Checking,
+            ..Default::default()
+        });
+        tauri::async_runtime::spawn(async move {
+            let checked = match this.app.updater() {
+                Ok(u) => u.check().await,
+                Err(e) => Err(e),
+            };
+            match checked {
+                Ok(Some(update)) => {
+                    let state = UpdateState {
+                        status: UpdateStatus::Available,
+                        version: Some(update.version.clone()),
+                        notes: update.body.clone(),
+                        ..Default::default()
+                    };
+                    *this.found.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
+                    this.set(state);
+                }
+                Ok(None) => this.set(UpdateState {
+                    status: UpdateStatus::UpToDate,
+                    ..Default::default()
+                }),
+                Err(e) => this.failed("Checking for updates failed", e),
+            }
+        });
+    }
+
+    fn install(&self) {
+        use blackbox_core::app::{UpdateState, UpdateStatus};
+        let Some(this) = self
+            .app
+            .try_state::<Arc<DesktopUpdater>>()
+            .map(|s| s.inner().clone())
+        else {
+            return;
+        };
+        let Some(update) = this.found.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return;
+        };
+        let base = UpdateState {
+            status: UpdateStatus::Downloading,
+            version: Some(update.version.clone()),
+            notes: update.body.clone(),
+            progress: Some(0.0),
+            error: None,
+        };
+        this.set(base.clone());
+        tauri::async_runtime::spawn(async move {
+            let mut got = 0u64;
+            let mut last = 0.0;
+            let done = update
+                .download_and_install(
+                    |chunk, total| {
+                        got += chunk as u64;
+                        let Some(total) = total.filter(|t| *t > 0) else {
+                            return;
+                        };
+                        let p = (got as f64 / total as f64).min(1.0);
+                        // A few steps are enough for a progress bar.
+                        if p - last >= 0.02 {
+                            last = p;
+                            this.set(UpdateState {
+                                progress: Some(p),
+                                ..base.clone()
+                            });
+                        }
+                    },
+                    || {},
+                )
+                .await;
+            match done {
+                // On Windows the installer has already closed the app; this
+                // covers the platforms where it hasn't.
+                Ok(()) => this.app.restart(),
+                Err(e) => this.failed("Updating failed", e),
+            }
+        });
     }
 }
 
@@ -252,6 +373,7 @@ fn main() {
                 )
                 .build(),
         )
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(BACKGROUND)
@@ -265,7 +387,8 @@ fn main() {
             // out. Re-apply it on every start so the entry follows the app if
             // it was moved or reinstalled.
             let handle = app.handle().clone();
-            let wanted = core.with_db(blackbox_core::settings::load).start_at_login;
+            let saved = core.with_db(blackbox_core::settings::load);
+            let wanted = saved.start_at_login;
             let launcher = app.autolaunch();
             let synced = if wanted {
                 launcher.enable()
@@ -286,6 +409,26 @@ fn main() {
                 let l = handle.autolaunch();
                 if on { l.enable() } else { l.disable() }.map_err(|e| e.to_string())
             }));
+
+            // Updates come as a signed NSIS installer, so only the Windows
+            // app can update itself for now.
+            if cfg!(windows) {
+                let updater = Arc::new(DesktopUpdater {
+                    app: app.handle().clone(),
+                    core: Arc::downgrade(&core),
+                    found: std::sync::Mutex::new(None),
+                });
+                app.manage(updater.clone());
+                let _ = core.updater.set(updater.clone());
+                if saved.check_updates {
+                    // Wait until the window is up and the library has loaded,
+                    // so the check never slows the start.
+                    tauri::async_runtime::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        blackbox_core::app::Updater::check(updater.as_ref());
+                    });
+                }
+            }
 
             tauri::async_runtime::spawn(async move {
                 core.start(2);

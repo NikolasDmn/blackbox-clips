@@ -2,7 +2,10 @@ name: Release
 
 # Pushing a version tag (v0.5.0) or publishing a release builds the Windows
 # installer from that commit and attaches it to the release, creating the
-# release first when only the tag exists.
+# release first when only the tag exists. It also publishes latest.json,
+# which installed copies read to find out about the new version. The
+# installer is signed for the updater with the TAURI_SIGNING_PRIVATE_KEY and
+# TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets.
 on:
   push:
     tags: ['v*']
@@ -52,9 +55,55 @@ jobs:
           cp "$dir/bin/ffmpeg.exe" ../desktop/bin/ffmpeg-x86_64-pc-windows-msvc.exe
           cp "$dir/bin/ffprobe.exe" ../desktop/bin/ffprobe-x86_64-pc-windows-msvc.exe
           cp "$dir/LICENSE.txt" ../desktop/bin/FFMPEG-LICENSE.txt
+      - name: Signing key is set
+        shell: bash
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$KEY" ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets."
+            exit 1
+          fi
       - name: Build installer
         working-directory: desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: npx --yes @tauri-apps/cli@2 build --bundles nsis --config installer.conf.json
+      - name: Name the installer and write latest.json
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          version=${TAG#v}
+          mkdir -p out
+          # GitHub turns spaces in asset names into dots, so pick a name
+          # without any and point latest.json at exactly that.
+          exe="Blackbox-Clips_${version}_x64-setup.exe"
+          src=$(ls target/release/bundle/nsis/*_x64-setup.exe | head -1)
+          cp "$src" "out/$exe"
+          cp "$src.sig" "out/$exe.sig"
+          notes=docs/releases/$TAG.md
+          [ -f "$notes" ] || notes=/dev/null
+          python - "$version" "$exe" "$REPO" "$TAG" "$notes" <<'PY'
+          import json, sys, datetime
+          version, exe, repo, tag, notes = sys.argv[1:]
+          sig = open(f"out/{exe}.sig").read().strip()
+          body = open(notes, encoding="utf-8").read().strip()
+          json.dump({
+              "version": version,
+              "notes": body,
+              "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "platforms": {
+                  "windows-x86_64": {
+                      "signature": sig,
+                      "url": f"https://github.com/{repo}/releases/download/{tag}/{exe}",
+                  }
+              },
+          }, open("out/latest.json", "w"), indent=2)
+          PY
+          cat out/latest.json
       - name: Attach to the release
         shell: bash
         env:
@@ -69,4 +118,4 @@ jobs:
               gh release create "$TAG" --title "Blackbox Clips ${TAG#v}" --generate-notes
             fi
           fi
-          gh release upload "$TAG" target/release/bundle/nsis/*.exe --clobber
+          gh release upload "$TAG" out/*.exe out/*.exe.sig out/latest.json --clobber

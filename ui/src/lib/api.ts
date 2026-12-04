@@ -238,6 +238,18 @@ export interface About {
   logsDir: string;
 }
 
+export interface UpdateInfo {
+  /** False where the app can't update itself (browser, Linux for now). */
+  supported: boolean;
+  current: string;
+  status: 'idle' | 'checking' | 'upToDate' | 'available' | 'downloading' | 'error';
+  version: string | null;
+  notes: string | null;
+  /** 0..1 while downloading, when the size is known. */
+  progress: number | null;
+  error: string | null;
+}
+
 export interface ExportRow {
   id: number;
   filePath: string;
@@ -302,6 +314,8 @@ export interface AppSettings {
   avOffsetMs: number;
   /** Desktop only: open in the background at sign-in. */
   startAtLogin: boolean;
+  /** Desktop only: look for a newer version at start. Only tells, never installs. */
+  checkUpdates: boolean;
 }
 
 export interface BakePreview {
@@ -454,6 +468,9 @@ export const api = {
   cancelAllJobs: () => request<{ cancelled: number }>('POST', '/api/jobs/cancel-all', {}),
   clearJobs: () => request<{ cleared: number }>('POST', '/api/jobs/clear', {}),
   about: () => getJson<About>('/api/about'),
+  update: () => getJson<UpdateInfo>('/api/update'),
+  checkUpdate: () => request<unknown>('POST', '/api/update/check', {}),
+  installUpdate: () => request<unknown>('POST', '/api/update/install', {}),
   reveal: (t: FileTarget) => request<unknown>('POST', '/api/files/reveal', t),
   copyFile: (t: FileTarget) => request<unknown>('POST', '/api/files/copy', t),
   retryJob: (id: number) => request<unknown>('POST', `/api/jobs/${id}/retry`, {}),
@@ -492,12 +509,12 @@ export function importFile(file: File, game: string, onProgress: (f: number) => 
   });
 }
 
-export type CoreEvent = 'jobs' | 'inbox' | 'library' | 'settings' | 'all';
+export type CoreEvent = 'jobs' | 'inbox' | 'library' | 'settings' | 'update' | 'all';
 
 /** Subscribe to change notifications from the core. Returns unsubscribe. */
 export function subscribe(onEvent: (e: CoreEvent) => void): () => void {
   const source = new EventSource(withToken('/api/events'));
-  for (const name of ['jobs', 'inbox', 'library', 'settings', 'all'] as const) {
+  for (const name of ['jobs', 'inbox', 'library', 'settings', 'update', 'all'] as const) {
     source.addEventListener(name, () => onEvent(name));
   }
   // After a dropped connection we may have missed events.

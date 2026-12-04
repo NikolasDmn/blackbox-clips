@@ -418,5 +418,5 @@ These are instructions for whoever builds this, human or Claude.
 - **Original files are read-only** by default. All edits are metadata until an export or a bake runs. Only two explicit actions may delete or rewrite a file: deleting an original after import, and baking edits in Save storage mode. Each needs a confirmation that states what is lost.
 - **Build in milestones** (previous section). Finish and demo one before starting the next. Each milestone ends with a runnable app and a short test note.
 - **Test the risky parts first.** `MultiTrackPlayer`, `ExportPlan` to ffmpeg args, the hash-verified copy, and the migration runner need automated tests. Use small generated fixtures (`ffmpeg -f lavfi` sources with three audio tracks) so tests do not need real game clips.
-- **Keep it small.** No accounts, telemetry, network calls, auto-update pings or ads. If a dependency phones home, replace it.
+- **Keep it small.** No accounts, telemetry, network calls or ads. If a dependency phones home, replace it. The one exception is the updater (M5.5): the Windows app reads `latest.json` from GitHub Releases once at start, which can be turned off, and downloads only when the user presses Update.
 - **Ask before big forks.** If a spike shows a decision in this doc does not hold, write the finding down and propose the change instead of silently diverging.

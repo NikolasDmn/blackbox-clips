@@ -2,13 +2,23 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "Blackbox Clips",
     "shortDescription": "Game clip manager",
-    "externalBin": ["bin/ffmpeg", "bin/ffprobe"],
-    "resources": { "bin/FFMPEG-LICENSE.txt": "FFMPEG-LICENSE.txt" },
+    "externalBin": [
+      "bin/ffmpeg",
+      "bin/ffprobe"
+    ],
+    "resources": {
+      "bin/FFMPEG-LICENSE.txt": "FFMPEG-LICENSE.txt"
+    },
     "windows": {
-      "nsis": { "installMode": "currentUser" }
-    }
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "createUpdaterArtifacts": true
   }
 }
