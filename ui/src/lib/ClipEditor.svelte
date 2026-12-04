@@ -2,6 +2,7 @@
   // Editable metadata for one clip. Each field saves on its own when it loses
   // focus or changes; the core then reports the change and the views refresh.
 
+  import { untrack } from 'svelte';
   import { api, type ClipDetail } from './api';
   import ChipInput from './ChipInput.svelte';
   import { store } from './store.svelte';
@@ -18,14 +19,30 @@
   let renaming = $state(false);
   let nameBox = $state<HTMLInputElement>();
 
-  // Reset the fields when another clip is shown or the saved values change.
+  // Show another clip's values when the clip changes. For the same clip,
+  // take newly saved values only in fields the user has not edited, so a
+  // refresh while typing never wipes what was typed.
+  let shown: { id: number; name: string; game: string; notes: string; people: string[]; tags: string[] } | null = null;
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
   $effect(() => {
-    name = clip.name;
-    game = clip.game;
-    notes = clip.notes;
-    people = clip.people;
-    tags = clip.tags;
-    error = '';
+    const next = {
+      id: clip.id,
+      name: clip.name,
+      game: clip.game,
+      notes: clip.notes,
+      people: clip.people,
+      tags: clip.tags,
+    };
+    untrack(() => {
+      const prev = shown?.id === next.id ? shown : null;
+      if (!prev || name === prev.name) name = next.name;
+      if (!prev || game === prev.game) game = next.game;
+      if (!prev || notes === prev.notes) notes = next.notes;
+      if (!prev || same(people, prev.people)) people = next.people;
+      if (!prev || same(tags, prev.tags)) tags = next.tags;
+      if (!prev) error = '';
+      shown = next;
+    });
   });
   // A new clip starts with its name shown, not in edit mode.
   $effect(() => {
