@@ -8,6 +8,24 @@
   import SyncSpike from './spike/SyncSpike.svelte';
   import { store } from './lib/store.svelte';
   import ImportFiles from './lib/ImportFiles.svelte';
+  import { applyScale, prefs, SCALES } from './lib/prefs.svelte';
+
+  $effect(() => {
+    void prefs.width;
+    applyScale(prefs.value.scale);
+  });
+
+  // Ctrl and plus or minus change the interface size, like a browser.
+  function zoomKeys(e: KeyboardEvent) {
+    if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+    const steps: number[] = [...SCALES];
+    const i = steps.indexOf(prefs.value.scale);
+    if (e.key === '=' || e.key === '+') prefs.set({ scale: steps[Math.min(i + 1, steps.length - 1)] });
+    else if (e.key === '-') prefs.set({ scale: steps[Math.max(i - 1, 0)] });
+    else if (e.key === '0') prefs.set({ scale: 100 });
+    else return;
+    e.preventDefault();
+  }
 
   // Hash routes keep working the same under the Tauri custom protocol and a
   // plain web server.
@@ -57,7 +75,13 @@
   }
 </script>
 
-<svelte:window ondragenter={dragEnter} ondragleave={dragLeave} ondragover={dragOver} ondrop={drop} />
+<svelte:window
+  ondragenter={dragEnter}
+  ondragleave={dragLeave}
+  ondragover={dragOver}
+  ondrop={drop}
+  onkeydown={zoomKeys}
+/>
 
 {#if current === 'spike'}
   <SyncSpike />

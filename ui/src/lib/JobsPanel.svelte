@@ -56,7 +56,7 @@
     top: calc(100% + 14px);
     right: 0;
     width: 420px;
-    max-height: 60vh;
+    max-height: calc(var(--vh, 1vh) * 60);
     display: flex;
     flex-direction: column;
     z-index: 10;

@@ -331,7 +331,7 @@
     padding: 22px 20px 18px;
   }
   .cols {
-    max-height: calc(100vh - 110px);
+    max-height: calc(var(--vh, 1vh) * 100 - 110px);
     overflow: auto;
     display: grid;
     grid-template-columns: 1fr 1fr;

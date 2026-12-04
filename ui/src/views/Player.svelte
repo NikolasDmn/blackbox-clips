@@ -15,6 +15,8 @@
   import { createBackend } from '../lib/player/backends';
   import { MultiTrackPlayer } from '../lib/player/MultiTrackPlayer';
   import * as seg from '../lib/segments';
+  import PanelToggle from '../lib/PanelToggle.svelte';
+  import { prefs } from '../lib/prefs.svelte';
   import { store } from '../lib/store.svelte';
 
   let { id }: { id: number } = $props();
@@ -498,6 +500,12 @@
           <button onclick={openBake} disabled={!clip}>Bake…</button>
         {/if}
         <button class="primary" onclick={openExport} disabled={!clip}>Export…</button>
+        <PanelToggle
+          side="right"
+          open={prefs.playerDetails}
+          label="details"
+          onclick={() => prefs.set({ playerDetails: !prefs.playerDetails })}
+        />
       </div>
 
       <section class="panel tracks">
@@ -582,51 +590,56 @@
       </section>
     </main>
 
-    <aside class="panel drawer">
-      <span class="title">Details</span>
-      <div class="scroll">
-        {#if clip}
-          <ClipEditor {clip} />
-          <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
-          {#if exports.length}
-            <div class="exports">
-              <div class="heading">Exports</div>
-              {#each exports as x (x.id)}
-                <div class="xrow">
-                  <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
-                    {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+    {#if prefs.playerDetails}
+      <aside class="panel drawer">
+        <span class="title">Details</span>
+        <div class="scroll">
+          {#if clip}
+            <ClipEditor {clip} />
+            <button class="link remove" onclick={() => (deleting = true)}>Remove from library…</button>
+            {#if exports.length}
+              <div class="exports">
+                <div class="heading">Exports</div>
+                {#each exports as x (x.id)}
+                  <div class="xrow">
+                    <div class="mono xpath" class:gone={!x.exists} title={x.filePath}>
+                      {x.filePath.split(/[\\/]/).pop()}{x.exists ? '' : ' (moved or deleted)'}
+                    </div>
+                    {#if x.exists && store.library?.canReveal}
+                      <button
+                        class="small"
+                        onclick={() => fileAction(() => api.reveal({ target: 'export', id: x.id }))}
+                      >
+                        Show
+                      </button>
+                      <button
+                        class="small"
+                        title="Copy the file, then paste it into a chat or a folder"
+                        onclick={() =>
+                          fileAction(
+                            () => api.copyFile({ target: 'export', id: x.id }),
+                            'Copied. Paste it into a chat or a folder.',
+                          )}
+                      >
+                        Copy
+                      </button>
+                    {/if}
                   </div>
-                  {#if x.exists && store.library?.canReveal}
-                    <button class="small" onclick={() => fileAction(() => api.reveal({ target: 'export', id: x.id }))}>
-                      Show
-                    </button>
-                    <button
-                      class="small"
-                      title="Copy the file, then paste it into a chat or a folder"
-                      onclick={() =>
-                        fileAction(
-                          () => api.copyFile({ target: 'export', id: x.id }),
-                          'Copied. Paste it into a chat or a folder.',
-                        )}
-                    >
-                      Copy
-                    </button>
-                  {/if}
+                {/each}
+                <div class="mono muted tiny" title={exports[0].filePath}>
+                  in {exports[0].filePath.replace(/[\\/][^\\/]*$/, '')}
                 </div>
-              {/each}
-              <div class="mono muted tiny" title={exports[0].filePath}>
-                in {exports[0].filePath.replace(/[\\/][^\\/]*$/, '')}
+                {#if store.library?.canReveal}
+                  <button class="small" onclick={() => fileAction(() => api.reveal({ target: 'exports' }))}>
+                    Open exports folder
+                  </button>
+                {/if}
               </div>
-              {#if store.library?.canReveal}
-                <button class="small" onclick={() => fileAction(() => api.reveal({ target: 'exports' }))}>
-                  Open exports folder
-                </button>
-              {/if}
-            </div>
+            {/if}
           {/if}
-        {/if}
-      </div>
-    </aside>
+        </div>
+      </aside>
+    {/if}
   </div>
 </div>
 
@@ -737,7 +750,7 @@
     color: var(--warn);
   }
   .app {
-    height: 100vh;
+    height: 100%;
     display: flex;
     flex-direction: column;
   }

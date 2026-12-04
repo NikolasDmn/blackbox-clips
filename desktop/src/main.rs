@@ -173,6 +173,16 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             show_main(app)
         }))
+        // Reopen at the size and place the window was closed at. Visibility
+        // is left alone so a sign-in start stays in the tray.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::VISIBLE,
+                )
+                .build(),
+        )
         .plugin(
             tauri_plugin_autostart::Builder::new()
                 .arg(BACKGROUND)
@@ -213,10 +223,25 @@ fn main() {
                     eprintln!("core server stopped: {e}");
                 }
             });
+            // First start: fit the screen. 1440x900 is larger than a 1080p
+            // screen at 150 percent scaling.
+            let (w, h) = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| {
+                    let area = m.work_area().size.to_logical::<f64>(m.scale_factor());
+                    (
+                        (area.width * 0.9).clamp(800.0, 1440.0),
+                        (area.height * 0.9).clamp(520.0, 900.0),
+                    )
+                })
+                .unwrap_or((1440.0, 900.0));
             WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
                 .title("Blackbox Clips")
-                .inner_size(1440.0, 900.0)
-                .min_inner_size(960.0, 600.0)
+                .inner_size(w, h)
+                .min_inner_size(800.0, 520.0)
+                .center()
                 .initialization_script(&init)
                 .visible(!background)
                 // Let dropped files reach the page as normal HTML drops, so
